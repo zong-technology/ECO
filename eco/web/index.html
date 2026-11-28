@@ -86,7 +86,7 @@
 
     <section id="view-personality" class="page" hidden>
       <div class="page-intro"><h2>个性设置</h2><p>同一套个性配置适用于所有已配置模型。</p></div>
-      <form id="personality" class="panel form-grid">
+      <form id="personality" class="panel form-grid" inert>
         <label>智能体名称<input name="name" required maxlength="40"></label>
         <label>默认语言<input name="language" required maxlength="50"></label>
         <label>交流风格<input name="style" required maxlength="100"></label>
@@ -105,7 +105,7 @@
     <section id="view-system" class="page" hidden>
       <div class="page-intro"><h2>系统设置</h2><p>查看本地服务、隐私和日志。</p></div>
       <div class="panel" id="system-info"></div>
-      <form class="panel" id="privacy">
+      <form class="panel" id="privacy" inert>
         <h3>隐私</h3>
         <label class="check"><input name="memory_enabled" type="checkbox">启用记忆功能</label>
         <label class="check"><input name="identify_memory" type="checkbox">识别可保存的记忆并等待确认</label>

@@ -427,8 +427,11 @@ memoryForm.onsubmit = async (event) => {
 };
 
 async function loadPersonality() {
+  const form = $("#personality");
+  form.inert = true;
   state.personality = await api("personality");
-  fillForm($("#personality"), state.personality);
+  fillForm(form, state.personality);
+  form.inert = false;
 }
 $("#personality").onsubmit = (event) => {
   event.preventDefault();
@@ -443,12 +446,15 @@ function statusInfo(status) {
   $("#status-dot").toggleAttribute("data-ready", status.status === "ready");
 }
 async function loadSystem() {
+  const form = $("#privacy");
+  form.inert = true;
   const [status, privacy] = await Promise.all([api("status"), api("privacy")]);
   statusInfo(status);
   $("#system-info").replaceChildren(element("h3", "ECO " + status.version),
     element("p", "本地服务在线 · " + status.active_conversations + " 个会话正在生成"),
     element("p", "数据目录：" + status.data_directory));
-  fillForm($("#privacy"), privacy);
+  fillForm(form, privacy);
+  form.inert = false;
   const names = {
     "model.probe.ok":"模型连接成功", "model.saved":"保存模型", "model.default_changed":"切换默认模型",
     "personality.saved":"保存个性", "privacy.saved":"保存隐私", "memory.saved":"保存记忆",
