@@ -2,6 +2,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -163,7 +164,7 @@ class AppTests(unittest.TestCase):
         self.assertNotIn("synthetic-test-credential", self.client.get("/api/providers").text)
         self.assertEqual(self.client.post(f"/api/providers/{provider_id}/test").status_code, 403)
         self.assertEqual(self.requests, [])
-        with sqlite3.connect(Path(self.directory.name) / "eco.sqlite3") as connection:
+        with closing(sqlite3.connect(Path(self.directory.name) / "eco.sqlite3")) as connection:
             config, secret = connection.execute("SELECT config, secret FROM providers").fetchone()
         self.assertNotIn("synthetic-test-credential", config)
         self.assertNotIn(b"synthetic-test-credential", secret)
