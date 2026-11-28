@@ -1,0 +1,138 @@
+"""Exercise the real CLI and restore a separate copy of a synthetic workspace."""
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+
+
+TEST_CREDENTIAL = "synthetic-restore-test"
+TEST_REPLY = "备份恢复测试回复"
+
+
+class SyntheticProvider(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path != "/v1/chat/completions":
+            self.send_error(404)
+            return
+        if self.headers.get("Authorization") != f"Bearer {TEST_CREDENTIAL}":
+            self.send_error(401)
+            return
+        body = json.dumps({"choices": [{"message": {"content": TEST_REPLY}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+@contextmanager
+def launch_eco(directory):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+
+    environment = {**os.environ, "ECO_DATA_DIR": str(directory), "ECO_PORT": str(port)}
+    with tempfile.TemporaryFile() as logs, httpx.Client(
+        base_url=f"http://127.0.0.1:{port}/api",
+        headers={"X-ECO-Request": "1"},
+        trust_env=False,
+        timeout=5,
+    ) as client:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "eco"], env=environment, stdout=logs, stderr=subprocess.STDOUT,
+        )
+        try:
+            deadline = time.monotonic() + 15
+            while process.poll() is None and time.monotonic() < deadline:
+                try:
+                    status = client.get("/status", timeout=0.5).raise_for_status().json()
+                    if Path(status["data_directory"]) == directory.resolve():
+                        break
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.05)
+            else:
+                raise RuntimeError(f"ECO CLI did not start for {directory.name}")
+            yield client
+        except Exception as error:
+            # Read diagnostic output only after the child has stopped writing.
+            stop(process)
+            logs.seek(0)
+            error.add_note(logs.read().decode(errors="replace"))
+            raise
+        finally:
+            stop(process)
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+
+
+class CLIRecoveryTests(unittest.TestCase):
+    def test_restart_and_restore_conversation_memory_and_credentials(self):
+        with tempfile.TemporaryDirectory() as temporary, ThreadingHTTPServer(
+            ("127.0.0.1", 0), SyntheticProvider,
+        ) as upstream:
+            thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+            thread.start()
+            try:
+                original = Path(temporary) / "original"
+                with launch_eco(original) as client:
+                    provider_id = client.post("/providers", json={
+                        "name": "Synthetic restore provider", "model": "test-model",
+                        "base_url": f"http://127.0.0.1:{upstream.server_port}/v1",
+                        "api_key": TEST_CREDENTIAL, "stream": False, "authorized": True,
+                    }).raise_for_status().json()["id"]
+                    conversation_id = client.post("/conversations").raise_for_status().json()["id"]
+                    memory_id = client.post("/memories", json={
+                        "kind": "fact", "content": "我的测试颜色是青色",
+                    }).raise_for_status().json()["memory"]["id"]
+                    client.put("/personality", json={"name": "备份测试"}).raise_for_status()
+                    messages = f"/conversations/{conversation_id}/messages"
+                    response = client.post(f"/conversations/{conversation_id}/chat", json={"text": "测试数据"})
+                    events = [json.loads(line) for line in response.raise_for_status().text.splitlines()]
+                    self.assertEqual(events[-1]["status"], "complete")
+
+                backup = Path(temporary) / "backup"
+                shutil.copytree(original, backup)
+
+                with launch_eco(original) as client:
+                    self.assertEqual(client.get(messages).raise_for_status().json()["items"][-1]["content"], TEST_REPLY)
+                    self.assertEqual(client.get("/memories").raise_for_status().json()["items"][0]["id"], memory_id)
+                    client.delete(f"/memories/{memory_id}").raise_for_status()
+
+                restored = Path(temporary) / "restored"
+                shutil.copytree(backup, restored)
+                with launch_eco(restored) as client:
+                    self.assertEqual(client.get(messages).raise_for_status().json()["items"][-1]["content"], TEST_REPLY)
+                    self.assertEqual(client.get("/memories").raise_for_status().json()["items"][0]["id"], memory_id)
+                    self.assertEqual(client.get("/personality").raise_for_status().json()["name"], "备份测试")
+                    providers = client.get("/providers").raise_for_status()
+                    self.assertEqual(providers.json()["default_id"], provider_id)
+                    self.assertNotIn(TEST_CREDENTIAL, providers.text)
+                    self.assertTrue(client.post(f"/providers/{provider_id}/test").raise_for_status().json()["ok"])
+            finally:
+                upstream.shutdown()
+                thread.join(timeout=5)

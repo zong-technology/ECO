@@ -38,6 +38,14 @@ python3.12 -m venv .venv
 - 删除记忆会停止其后续检索。早前对话仍保存在会话记录中，可关闭近期历史外发。
 - DeskBox、实时语音、独立移动端和硬件扩展在界面中标明尚未接入。ECO 当前仅提供本机文本服务。
 
+## Alpha 实机验收
+
+1. 启动 ECO，确认页面显示「本地服务在线」。首次联调可发送一条不含个人资料的测试消息，观察流式回答和停止生成。
+2. 新建会话，保存一条测试记忆并调整个性。按 Ctrl+C 停止后重新启动，确认原会话、记忆和个性仍可读取。
+3. 在「系统设置」查看数据目录。停止 ECO，将整个目录复制到一个私有的新位置。将 `ECO_DATA_DIR` 临时指向该副本再启动，确认会话与记忆可读、原模型仍可通过连接测试。停止后取消临时设置即可回到原数据目录。
+
+已有本地仓库可先切换到 `feat/eco-alpha` 并执行 `git pull --ff-only` 更新代码。
+
 ## 开发与测试
 
 ```bash
@@ -49,6 +57,6 @@ python -m playwright install chromium
 python -m tests.browser_smoke
 ```
 
-浏览器测试启动 ECO 与仅供测试的环回合成供应商，使用临时数据目录，截图默认写入 `artifacts/`。可设 `ECO_SCREENSHOTS` 更改输出位置或设 `ECO_CHROMIUM` 指定已有的 Chromium。核心测试和浏览器测试均使用测试凭证，不请求真实模型供应商。
+浏览器测试启动 ECO 与仅供测试的环回合成供应商，使用临时数据目录，截图默认写入 `artifacts/`。可设 `ECO_SCREENSHOTS` 更改输出位置或设 `ECO_CHROMIUM` 指定已有的 Chromium。核心测试含独立进程启动、重启及数据目录备份恢复检查，可单独运行 `python -m unittest tests.test_cli_recovery -v`。核心测试和浏览器测试均使用测试凭证，不请求真实模型供应商。
 
 仓库开发规则见 [AGENTS.md](AGENTS.md)。架构和交付状态见 [系统架构](docs/ARCHITECTURE.md) 和 [项目状态](docs/PROJECT_STATE.md)。

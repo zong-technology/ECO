@@ -12,9 +12,9 @@ ECO V0.1.0 Alpha 已具备本机文本对话、持久化会话、长期记忆和
 
 ## 已验证
 
-- 新建 Python 3.12 虚拟环境安装依赖成功。`python -m unittest discover -s tests -v` 通过 6 项测试，覆盖文本流、用量、数据读回、模型切换、错误和安全边界，以及模拟 DeskBox 契约。
+- 新建 Python 3.12 虚拟环境安装依赖成功。`python -m unittest discover -s tests -v` 通过 7 项测试，覆盖文本流、用量、数据读回、模型切换、错误和安全边界，以及模拟 DeskBox 契约。
 - `python -m tests.browser_smoke` 在 Linux Chromium 通过。用环回 HTTP 合成模型验证了配置、流式显示、上游取消、重试、会话恢复、记忆管理、个性与状态页面，以及 390px 窄屏浅色界面。
-- 实际通过 `python -m eco` 启动两个连续独立进程，验证停止后重启能够读回会话和记忆。Python 编译及 JavaScript 语法检查通过。
+- 独立进程回归测试通过 `python -m eco` 验证重启及将备份恢复到不同目录，覆盖会话、记忆、个性和可用于探测模拟供应商的加密凭证。Windows 和 Linux 的核心 CI 都执行此测试。Python 编译及 JavaScript 语法检查通过。
 - 当前由单智能体执行，未切换主模型或推理等级。
 
 ## 待验证与限制
