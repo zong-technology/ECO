@@ -131,6 +131,67 @@ class AppTests(unittest.TestCase):
         self.client.put("/api/privacy", json={"memory_enabled": False, "share_memory": True})
         self.assertEqual(self.client.post("/api/memories", json=original).status_code, 409)
 
+    def test_memory_context_prefers_specific_chinese_and_english_matches(self):
+        self.configure()
+        conversation = self.conversation()
+        self.client.put("/api/privacy", json={"share_memory": True, "share_history": False})
+        coffee = "咖啡烘焙温度是实验中的记录项。样品使用实验批次，每天分组复核处理结果。"
+        short_coffee = "咖啡，温度"
+        english = "My favorite color is teal"
+        irrelevant = (
+            "我喜欢听爵士乐",
+            "请帮我检查一次同步",
+            "My favorite plan is a weekend walk",
+        )
+        for content in (short_coffee, coffee, english, *irrelevant):
+            response = self.client.post("/api/memories", json={"kind": "episode", "content": content})
+            self.assertEqual(response.status_code, 201)
+
+        self.turn(conversation, text="咖啡烘焙温度怎么查")
+        prompt = self.requests[-1][1]["messages"][0]["content"]
+        self.assertLess(prompt.index(coffee), prompt.index(short_coffee))
+
+        result = self.turn(conversation, text="What is my favorite color?")
+        self.assertEqual(result[0]["memory_count"], 1)
+        prompt = self.requests[-1][1]["messages"][0]["content"]
+        self.assertIn(english, prompt)
+        self.assertNotIn(irrelevant[-1], prompt)
+
+        for text in ("我喜欢喝什么茶？", "你能帮我做什么？"):
+            with self.subTest(text=text):
+                result = self.turn(conversation, text=text)
+                self.assertEqual(result[0]["memory_count"], 0)
+
+    def test_memory_context_only_shares_eligible_records(self):
+        self.configure()
+        conversation = self.conversation()
+        included = "茉莉花茶用白瓷杯冲泡"
+        excluded = ("茉莉花茶的实验批次 Z1", "茉莉花茶的停用批次 Z2", "茉莉花茶的已删除批次 Z3")
+        for content, changes in zip(
+            (included, *excluded), ({}, {"sensitivity": "private"}, {"active": False}, {}), strict=True,
+        ):
+            response = self.client.post("/api/memories", json={"kind": "episode", "content": content, **changes})
+            self.assertEqual(response.status_code, 201)
+        deleted_id = response.json()["memory"]["id"]
+        self.assertEqual(self.client.delete(f"/api/memories/{deleted_id}").status_code, 204)
+
+        result = self.turn(conversation, text="茉莉花茶怎么泡")
+        self.assertEqual(result[0]["memory_count"], 0)
+
+        self.client.put("/api/privacy", json={"share_memory": True, "share_history": False})
+        result = self.turn(conversation, text="茉莉花茶怎么泡")
+        self.assertEqual(result[0]["memory_count"], 1)
+        prompt = self.requests[-1][1]["messages"][0]["content"]
+        self.assertIn(included, prompt)
+        for content in excluded:
+            self.assertNotIn(content, prompt)
+
+        self.client.put("/api/privacy", json={
+            "memory_enabled": False, "share_memory": True, "share_history": False,
+        })
+        result = self.turn(conversation, text="茉莉花茶怎么泡")
+        self.assertEqual(result[0]["memory_count"], 0)
+
     def test_model_errors_retry_and_unknown_usage(self):
         self.configure()
         conversation = self.conversation()

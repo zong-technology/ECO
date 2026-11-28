@@ -20,7 +20,15 @@ FACT = re.compile(r"^(?:我的.{1,18}?[是为：:]|my .{1,30}? is\b)", re.I)
 SUBJECT = re.compile(
     r"^(?:我的(?P<zh>.{1,18}?)[是为：:]|my (?P<en>.{1,30}?) is\b)", re.I,
 )
-STOP_WORDS = {"the", "you", "and", "what", "is", "are", "我想", "我该", "什么", "如何"}
+ENGLISH_STOP_WORDS = {
+    "am", "and", "are", "can", "could", "do", "does", "favorite", "for", "from", "have",
+    "help", "how", "is", "it", "like", "me", "my", "of", "please", "remember", "that",
+    "the", "this", "to", "what", "when", "where", "which", "with", "would", "you", "your",
+}
+HAN_STOP_BIGRAMS = {
+    "一下", "什么", "你们", "你的", "你能", "关于", "可以", "喜欢", "如何", "帮我", "怎么",
+    "我喜", "我想", "我的", "我该", "有没", "请问",
+}
 
 
 class Memory(Input):
@@ -44,10 +52,16 @@ def normalized(text):
 
 def terms(text):
     text = normalized(text)
-    words = set(re.findall(r"[a-z0-9]{2,}", text))
+    words = set(re.findall(r"[a-z0-9]{2,}", text)) - ENGLISH_STOP_WORDS
     for segment in re.findall(r"[\u3400-\u9fff]+", text):
-        words.update(segment[index:index + 2] for index in range(len(segment) - 1))
-    return words - STOP_WORDS
+        for index in range(len(segment) - 1):
+            bigram = segment[index:index + 2]
+            if bigram in HAN_STOP_BIGRAMS:
+                continue
+            words.add(bigram)
+            if index + 2 < len(segment) and segment[index + 1:index + 3] not in HAN_STOP_BIGRAMS:
+                words.add(segment[index:index + 3])
+    return words
 
 
 def candidate(text):
@@ -84,20 +98,21 @@ class MemoryEngine:
         query_terms = terms(query)
         if not query_terms:
             return []
+        weights = {term: 1 if len(term) == 2 and not term.isascii() else 2 for term in query_terms}
         # ponytail: rank the latest 1000 eligible memories; add FTS/vector indexing when the corpus grows.
         candidates = self.store.rows(
             f"""SELECT {self.fields} FROM memories WHERE active=1 AND sensitivity='normal'
-                ORDER BY updated_at DESC LIMIT 1000"""
+                ORDER BY updated_at DESC, rowid DESC LIMIT 1000"""
         )
         ranked = []
         for item in candidates:
             if SENSITIVITY.search(item["content"]):
                 continue
             words = terms(item["content"])
-            overlap = len(words & query_terms)
-            if overlap:
-                ranked.append((overlap / max(1, len(words)) ** 0.5, item["importance"], item["confidence"], item))
-        ranked.sort(key=lambda rank: rank[:3], reverse=True)
+            score = sum(weights[term] for term in words & query_terms)
+            if score:
+                ranked.append((score, -len(words), item["importance"], item["confidence"], item))
+        ranked.sort(key=lambda rank: rank[:-1], reverse=True)
         return [rank[-1] for rank in ranked[:limit]]
 
     def save(self, value, memory_id=None, source="manual"):
