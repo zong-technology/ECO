@@ -1,0 +1,162 @@
+import asyncio
+import logging
+from contextlib import aclosing
+from dataclasses import dataclass
+
+from .context import build_context
+from .memory import DIRECT, SENSITIVITY, MemoryConflict, MemoryEngine, candidate
+from .models import GatewayError, OpenAICompatible
+from .settings import Personality, Privacy
+
+logger = logging.getLogger("eco")
+
+
+@dataclass
+class Turn:
+    conversation_id: str
+    provider_id: str
+    config: dict
+    key: str
+    messages: list
+    memory_ids: list
+    text: str
+    retry_id: int | None
+    privacy: Privacy
+
+
+class Core:
+    def __init__(self, store, transport=None):
+        self.store = store
+        self.memory = MemoryEngine(store)
+        self.transport = transport
+        self.adapters = {"openai-compatible": OpenAICompatible()}
+        self.active = set()
+
+    def personality(self):
+        return Personality.model_validate(self.store.setting("personality", {}))
+
+    def privacy(self):
+        return Privacy.model_validate(self.store.setting("privacy", {}))
+
+    def provider(self, provider_id):
+        provider = self.store.provider(provider_id) if provider_id else None
+        if not provider:
+            raise LookupError("请先在模型中心选择供应商")
+        config, key = provider
+        if not config["authorized"]:
+            raise PermissionError("请先在模型中心授权向所配置的 API 发送请求")
+        return config, key
+
+    def messages_for(self, config, key, messages, *, probe=False):
+        return self.adapters["openai-compatible"].generate(
+            config, key, messages, transport=self.transport, probe=probe,
+        )
+
+    async def probe(self, provider_id):
+        config, key = self.provider(provider_id)
+        async with aclosing(self.messages_for(
+            config, key, [{"role": "user", "content": "Reply OK."}], probe=True,
+        )) as stream:
+            async for event in stream:
+                if event.text.strip():
+                    self.store.audit("model.probe.ok")
+                    return
+        raise GatewayError("模型连接已建立，但没有返回文本")
+
+    def prepare(self, conversation_id, request):
+        if conversation_id in self.active:
+            raise ValueError("此会话正在生成，请等待或停止后再发送")
+        if not self.store.rows("SELECT id FROM conversations WHERE id=?", (conversation_id,)):
+            raise LookupError("会话不存在")
+        provider_id = request.provider_id or self.store.setting("default_provider")
+        config, key = self.provider(provider_id)
+        privacy = self.privacy()
+        text = request.text
+        if request.retry_id:
+            latest = self.store.rows(
+                """SELECT id, role, content FROM messages WHERE conversation_id=? AND status='complete'
+                   ORDER BY id DESC LIMIT 1""", (conversation_id,),
+            )
+            if not latest or latest[0]["id"] != request.retry_id or latest[0]["role"] != "user":
+                raise ValueError("只能重试最后一条未完成的消息")
+            text = latest[0]["content"]
+
+        if (DIRECT.match(text) and SENSITIVITY.search(text)) or (len(key) >= 8 and key in text):
+            raise ValueError("检测到可能的私密内容，消息未发送。可在记忆中心手动保存私密记忆。")
+        history = self.store.messages(conversation_id, before=request.retry_id, limit=60, context=True) if privacy.share_history else []
+        history = [
+            item for item in history
+            if not SENSITIVITY.search(item["content"]) and (len(key) < 8 or key not in item["content"])
+        ]
+        memories = self.memory.related(text) if privacy.memory_enabled and privacy.share_memory else []
+        messages, used_ids = build_context(
+            self.personality(), text, history, memories, config["context_budget"] - config["max_output"],
+        )
+        self.active.add(conversation_id)
+        return Turn(conversation_id, provider_id, config, key, messages, used_ids, text, request.retry_id, privacy)
+
+    def memory_event(self, turn):
+        if turn.retry_id or not turn.privacy.memory_enabled:
+            return None
+        found = candidate(turn.text)
+        if not found:
+            return None
+        value, direct = found
+        if direct:
+            try:
+                memory, created = self.memory.save(value, source="explicit_chat")
+                if created:
+                    self.store.audit("memory.saved")
+                return {"type": "memory_saved", "created": created, "memory": memory}
+            except MemoryConflict:
+                return {"type": "memory_candidate", "memory": value.model_dump()}
+        if turn.privacy.identify_memory:
+            return {"type": "memory_candidate", "memory": value.model_dump()}
+        return None
+
+    async def generate(self, turn):
+        chunks = []
+        characters = 0
+        usage = (None, None)
+        status = "stopped"
+        error = None
+        user_id = turn.retry_id
+        try:
+            if user_id is None:
+                user_id = self.store.append_message(turn.conversation_id, "user", turn.text)
+            yield {"type": "start", "user_id": user_id, "memory_count": len(turn.memory_ids)}
+            memory_event = self.memory_event(turn)
+            if memory_event:
+                yield memory_event
+            async with aclosing(self.messages_for(turn.config, turn.key, turn.messages)) as stream:
+                async for event in stream:
+                    if event.usage is not None:
+                        usage = event.usage
+                    if event.text:
+                        characters += len(event.text)
+                        if characters > 150_000:
+                            raise GatewayError("模型输出超出本地保存上限")
+                        chunks.append(event.text)
+                        yield {"type": "delta", "text": event.text}
+            if not "".join(chunks).strip():
+                raise GatewayError("模型没有返回可显示的文本")
+            status = "complete"
+        except asyncio.CancelledError:
+            raise
+        except GatewayError as failure:
+            status, error = "failed", str(failure)
+        except Exception as failure:
+            status, error = "failed", "本地处理失败，请查看 ECO 状态后重试"
+            logger.error("chat processing failed (%s)", type(failure).__name__)
+        finally:
+            try:
+                if chunks or status == "failed":
+                    self.store.append_message(turn.conversation_id, "assistant", "".join(chunks), status)
+                self.store.record_usage(turn.provider_id, turn.config["model"], usage, status)
+            finally:
+                self.active.discard(turn.conversation_id)
+        if error:
+            yield {"type": "error", "message": error, "user_id": user_id}
+        yield {
+            "type": "done", "status": status, "input_tokens": usage[0], "output_tokens": usage[1],
+        }

@@ -26,6 +26,19 @@ ECO 优先以 Windows 独立后台服务运行。ECO 本地服务拥有配置、
 - 配置与记忆由用户控制，凭证采用安全存储。重要数据须能备份和恢复，日志应保护敏感内容。
 - DeskBox 通信经适配器及版本化接口完成，双方各自管理数据库及内部实现。DeskBox 独立认证、授权并审计来自 ECO 的请求。接口范围和验证方式见 [统一通信协议开发规范](INTERFACE_SPEC.md)。
 
-## P0 待定
+## 部署准备
 
-语言和运行时、Windows 服务托管方式、持久化方案、密钥存储、安装升级及备份恢复方案在 P0 验证后记录于 [技术决策](DECISIONS.md)。
+Alpha 支持在 Windows 和 Cloud 以独立 Python 进程运行。运行时、持久化、凭证和后续部署决策见 [技术决策](DECISIONS.md)。Windows 服务托管及安装升级仍待实现。
+
+## Alpha 实现
+
+| 组件 | 源码与职能 |
+| --- | --- |
+| 本机入口及 UI | `eco/__main__.py` 固定监听环回。`eco/api.py` 提供同源 API 和 NDJSON。`eco/web/` 提供浏览器界面 |
+| ECO Core、对话与个性 | `eco/core.py` 负责每会话并发控制、个性读取、请求调度、流式生命周期和恢复。`eco/settings.py` 定义持久化模型、个性、隐私配置 |
+| Model Gateway | `eco/models.py` 解析 OpenAI-compatible SSE 或 JSON，规范化错误和 Token 用量 |
+| Memory Engine、Context Manager | `eco/memory.py` 负责候选识别、去重、显式冲突处理及关键词排序。`eco/context.py` 选择相关记忆、近期对话并应用预算 |
+| 数据与安全 | `eco/store.py` 使用 SQLite 保存会话、记忆、配置、用量和审计。`eco/security.py` 保护供应商凭证和本机请求边界 |
+| Task Engine、Integration Gateway | `eco/integrations.py` 定义无传输依赖的任务和 DeskBox 草案类型及扩展状态 |
+
+浏览器发送当前消息。Core 根据供应商授权、个性、历史和独立的记忆共享开关构建请求。Gateway 将供应商增量传给 Core，界面通过 NDJSON 接收文本。终止连接会取消上游响应。会话、生成状态及实际用量独立持久化，可在应用重启后读取。

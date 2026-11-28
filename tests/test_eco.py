@@ -1,0 +1,253 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from eco.api import create_app
+from eco.context import build_context, estimate
+from eco.integrations import Call, DeskBoxAdapter, TaskEvent, TaskRequest, TaskSnapshot
+from eco.settings import Personality
+
+
+def provider(**changes):
+    return {
+        "name": "模拟模型", "base_url": "https://model.example/v1", "model": "test-model",
+        "api_key": "synthetic-test-credential", "authorized": True, **changes,
+    }
+
+
+class AppTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.requests = []
+        self.mode = "ok"
+        self.transport = httpx.MockTransport(self.upstream)
+        self.client = self.new_client()
+
+    def new_client(self):
+        return TestClient(
+            create_app(self.directory.name, self.transport),
+            base_url="http://127.0.0.1", headers={"X-ECO-Request": "1"}, client=("127.0.0.1", 40000),
+        )
+
+    def upstream(self, request):
+        self.requests.append((request, json.loads(request.content)))
+        payload = self.requests[-1][1]
+        if self.mode == "fail":
+            return httpx.Response(401, json={"error": "synthetic-test-credential should never be echoed"})
+        if self.mode == "redirect":
+            return httpx.Response(302, headers={"location": "https://other.example"})
+        if self.mode == "timeout":
+            raise httpx.ReadTimeout("secret response", request=request)
+        if payload["stream"]:
+            if self.mode == "reject-usage" and "stream_options" in payload:
+                return httpx.Response(400)
+            frames = [
+                {"choices": [{"delta": {"content": "你好"}}]},
+                {"choices": [{"delta": {"content": "，ECO"}}]},
+            ]
+            if self.mode not in {"reject-usage", "incomplete"}:
+                frames.append({"choices": [], "usage": {"prompt_tokens": 41, "completion_tokens": 6}})
+            stream = "".join("data: " + json.dumps(frame) + "\r\n\r\n" for frame in frames)
+            return httpx.Response(200, text=stream + ("" if self.mode == "incomplete" else "data: [DONE]\r\n\r\n"))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "OK"}}]})
+
+    def configure(self, **changes):
+        response = self.client.post("/api/providers", json=provider(**changes))
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()["id"]
+
+    def conversation(self):
+        return self.client.post("/api/conversations").json()["id"]
+
+    def turn(self, conversation, **payload):
+        response = self.client.post(f"/api/conversations/{conversation}/chat", json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        return [json.loads(line) for line in response.text.splitlines()]
+
+    def test_full_turn_persists_after_restart_and_model_switch(self):
+        first = self.configure()
+        second = self.configure(name="第二供应商", model="other", stream=False)
+        self.assertTrue(self.client.post(f"/api/providers/{first}/test").json()["ok"])
+        conversation = self.conversation()
+        self.client.put("/api/personality", json={"name": "青松", "language": "中文", "mode": "工作", "work": "先列行动项"})
+        self.client.put("/api/privacy", json={"share_memory": True, "share_history": False})
+        result = self.turn(conversation, text="请记住：我偏好喝茉莉花茶")
+        self.assertEqual(result[1]["type"], "memory_saved")
+        self.assertEqual([item["text"] for item in result if item["type"] == "delta"], ["你好", "，ECO"])
+        self.assertEqual(result[-1], {"type": "done", "status": "complete", "input_tokens": 41, "output_tokens": 6})
+        self.client = self.new_client()
+        messages = self.client.get(f"/api/conversations/{conversation}/messages").json()["items"]
+        self.assertEqual(messages[-1]["content"], "你好，ECO")
+        self.assertEqual(self.client.get("/api/personality").json()["name"], "青松")
+        self.client.put(f"/api/providers/{second}/default")
+        result = self.turn(conversation, text="茉莉花茶怎么冲泡")
+        self.assertEqual(result[0]["memory_count"], 1)
+        _, sent = self.requests[-1]
+        self.assertEqual(sent["model"], "other")
+        self.assertEqual(len(sent["messages"]), 2)
+        self.assertIn("先列行动项", sent["messages"][0]["content"])
+        self.assertIn("茉莉花茶", sent["messages"][0]["content"])
+        self.assertEqual(result[-1]["input_tokens"], None)
+        usage = {row["model"]: row for row in self.client.get("/api/usage").json()["items"]}
+        self.assertEqual(usage["test-model"]["input_tokens"], 41)
+        self.assertEqual(usage["other"]["unknown"], 1)
+
+    def test_memory_candidate_dedupe_conflict_edit_delete_and_privacy(self):
+        self.configure()
+        conversation = self.conversation()
+        result = self.turn(conversation, text="我的办公城市是成都")
+        self.assertEqual(result[1]["type"], "memory_candidate")
+        self.assertEqual(self.client.get("/api/memories").json()["items"], [])
+        original = {"kind": "fact", "content": "我的办公城市是成都"}
+        record = self.client.post("/api/memories", json=original).json()["memory"]
+        self.assertFalse(self.client.post("/api/memories", json=original).json()["created"])
+        change = {"kind": "fact", "content": "我的办公城市是上海"}
+        self.assertEqual(self.client.post("/api/memories", json=change).status_code, 409)
+        replace = self.client.post("/api/memories", json={**change, "replace_conflict": True}).json()
+        self.assertEqual(replace["memory"]["id"], record["id"])
+        path = f"/api/memories/{record['id']}"
+        self.assertEqual(self.client.put(path, json={**change, "importance": 5}).json()["importance"], 5)
+        self.assertEqual(len(self.client.get("/api/memories", params={"kind": "fact", "q": "上海"}).json()["items"]), 1)
+        private = self.client.post("/api/memories", json={"kind": "fact", "content": "我的手机号是 13800000000"}).json()["memory"]
+        self.assertEqual(private["sensitivity"], "private")
+        self.assertEqual(len(self.client.get("/api/memories/export").json()), 2)
+        self.client.put("/api/privacy", json={"share_memory": True, "share_history": False})
+        result = self.turn(conversation, text="办公城市还有手机号分别是什么")
+        self.assertEqual(result[0]["memory_count"], 1)
+        self.assertNotIn("13800000000", str(self.requests[-1][1]))
+        self.assertEqual(self.client.delete(path).status_code, 204)
+        result = self.turn(conversation, text="办公城市在哪里")
+        self.assertEqual(result[0]["memory_count"], 0)
+        self.client.put("/api/privacy", json={"memory_enabled": False, "share_memory": True})
+        self.assertEqual(self.client.post("/api/memories", json=original).status_code, 409)
+
+    def test_model_errors_retry_and_unknown_usage(self):
+        self.configure()
+        conversation = self.conversation()
+        self.mode = "fail"
+        result = self.turn(conversation, text="测试错误")
+        self.assertIn("401", result[-2]["message"])
+        self.assertNotIn("synthetic-test-credential", str(result))
+        user_id = result[0]["user_id"]
+        self.mode = "timeout"
+        self.assertIn("超时", self.turn(conversation, retry_id=user_id)[-2]["message"])
+        self.mode = "reject-usage"
+        result = self.turn(conversation, retry_id=user_id)
+        self.assertEqual(result[-1]["status"], "complete")
+        self.assertIsNone(result[-1]["output_tokens"])
+        self.assertNotIn("stream_options", self.requests[-1][1])
+        self.assertEqual(sum(msg["role"] == "user" for msg in self.client.get(
+            f"/api/conversations/{conversation}/messages").json()["items"]), 1)
+        self.mode = "incomplete"
+        self.assertEqual(self.turn(conversation, text="测试断流")[-1]["status"], "failed")
+        self.mode = "redirect"
+        calls = len(self.requests)
+        self.assertEqual(self.turn(conversation, text="测试跳转")[-1]["status"], "failed")
+        self.assertEqual(len(self.requests), calls + 1)
+
+    def test_security_boundaries_and_encrypted_storage(self):
+        self.assertEqual(self.client.get("/api/status", headers={"X-ECO-Request": ""}).status_code, 403)
+        self.assertEqual(self.client.get("/api/status", headers={"Origin": "https://other.example"}).status_code, 403)
+        self.assertEqual(self.client.get("/", headers={"Host": "unsafe.example"}).status_code, 403)
+        self.assertEqual(self.client.post("/api/providers", json=provider(base_url="http://example.com")).status_code, 422)
+        provider_id = self.configure(authorized=False)
+        self.assertNotIn("synthetic-test-credential", self.client.get("/api/providers").text)
+        self.assertEqual(self.client.post(f"/api/providers/{provider_id}/test").status_code, 403)
+        self.assertEqual(self.requests, [])
+        with sqlite3.connect(Path(self.directory.name) / "eco.sqlite3") as connection:
+            config, secret = connection.execute("SELECT config, secret FROM providers").fetchone()
+        self.assertNotIn("synthetic-test-credential", config)
+        self.assertNotIn(b"synthetic-test-credential", secret)
+        response = self.client.put(f"/api/providers/{provider_id}", json=provider(
+            base_url="https://other.example/v1", api_key=None,
+        ))
+        self.assertEqual(response.status_code, 400)
+        response = self.client.put(f"/api/providers/{provider_id}", json=provider(
+            base_url="https://other.example/v1", api_key=None, clear_key=True,
+        ))
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(self.client.get("/api/providers").json()["items"][0]["has_key"])
+
+        peer = TestClient(create_app(self.directory.name, self.transport), base_url="http://127.0.0.1",
+                          client=("192.0.2.1", 12345), headers={"X-ECO-Request": "1"})
+        self.assertEqual(peer.get("/api/status").status_code, 403)
+        conversation = self.conversation()
+        self.client.put(f"/api/providers/{provider_id}", json=provider())
+        for secret in ("请记住：我的手机号是 13800000000", "请看看 synthetic-test-credential"):
+            response = self.client.post(f"/api/conversations/{conversation}/chat", json={"text": secret})
+            self.assertEqual(response.status_code, 400)
+            self.assertNotIn(secret, response.text)
+        self.assertEqual(self.requests, [])
+
+    def test_context_budget(self):
+        history = [{"role": "user", "content": "不应发送" * 3000}] + [
+            {"role": "user", "content": "刚才的消息"}, {"role": "assistant", "content": "刚才的回答"},
+        ]
+        messages, _ = build_context(Personality(), "当前", history, [], 1600)
+        self.assertNotIn("不应发送", str(messages))
+        self.assertIn("刚才的消息", str(messages))
+        self.assertLessEqual(sum(estimate(item["content"]) for item in messages), 1600)
+        with self.assertRaises(ValueError):
+            build_context(Personality(), "过长" * 1000, [], [], 1000)
+
+
+class FakeDeskBox:
+    """Test double for the ECO-side lifecycle and access expectations."""
+
+    def __init__(self):
+        self.audit_log = []
+        self.tasks = {}
+
+    async def authorize(self, call, operation, resource):
+        return call.caller_id == "test-eco"
+
+    async def submit(self, request):
+        allowed = await self.authorize(request, "submit", request.capability_id)
+        self.audit_log.append((request.request_id, allowed))
+        if not allowed:
+            raise PermissionError
+        key = (request.caller_id, request.idempotency_key)
+        if key not in self.tasks:
+            self.tasks[key] = TaskSnapshot(task_id=uuid4().hex, state="pending")
+        return self.tasks[key]
+
+
+class DraftContractTests(unittest.IsolatedAsyncioTestCase):
+    async def test_eco_side_simulated_contract(self):
+        adapter = FakeDeskBox()
+        fields = {
+            "version": "draft-test", "request_id": "request-1", "caller_id": "test-eco",
+            "timestamp": datetime.now(UTC), "capability_id": "read-only-report",
+            "parameters": {"scope": "synthetic"}, "idempotency_key": "once",
+        }
+        request = TaskRequest(**fields)
+        pending = await adapter.submit(request)
+        self.assertEqual(await adapter.submit(request.model_copy(update={"request_id": "request-2"})), pending)
+        with self.assertRaises(PermissionError):
+            await adapter.submit(request.model_copy(update={"caller_id": "unauthorized"}))
+        self.assertEqual(adapter.audit_log[-1], ("request-1", False))
+        running = TaskSnapshot(task_id=pending.task_id, state="running")
+        success = TaskSnapshot(task_id=pending.task_id, state="succeeded", result={"checked": True})
+        self.assertTrue(running.follows(pending))
+        self.assertTrue(success.follows(running))
+        self.assertFalse(success.follows(pending))
+        self.assertFalse(pending.follows(success))
+        with self.assertRaises(ValidationError):
+            TaskSnapshot(task_id=pending.task_id, state="succeeded")
+        with self.assertRaises(ValidationError):
+            TaskRequest(**{**fields, "timestamp": datetime.now()})
+        event = TaskEvent(**Call.model_validate({key: fields[key] for key in Call.model_fields}).model_dump(),
+                          event_id="event-1", snapshot=success)
+        self.assertEqual(TaskEvent.model_validate_json(event.model_dump_json()), event)
+        schema = TaskRequest.model_json_schema()
+        self.assertIn("idempotency_key", schema["required"])
+        self.assertIsNotNone(DeskBoxAdapter.events)

@@ -1,0 +1,478 @@
+const $ = (query) => document.querySelector(query);
+const views = {chat:"对话", memory:"记忆中心", models:"模型中心", personality:"个性设置", system:"系统设置", extensions:"扩展中心"};
+const kinds = {episode:"情景", fact:"事实", preference:"偏好", task:"任务", system:"系统"};
+const state = {view:"chat", providers:[], items:[], offset:0};
+const scroll = $("#chat-scroll");
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+function button(text, action) {
+  const node = element("button", text, "quiet");
+  node.type = "button";
+  node.onclick = () => run(action);
+  return node;
+}
+function notice(message = "", failure = false) {
+  const node = $("#notice");
+  node.hidden = !message;
+  node.textContent = message;
+  node.toggleAttribute("data-error", failure);
+}
+async function run(action) {
+  try { await action(); }
+  catch (error) { notice(error.message, true); }
+}
+async function api(path, method = "GET", data, { signal, raw } = {}) {
+  const headers = {"X-ECO-Request":"1"};
+  if (data !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch("/api/" + path, {method, headers, body:JSON.stringify(data), signal});
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw Object.assign(new Error(payload.detail || "请求失败（HTTP " + response.status + "）"), {status:response.status, payload});
+  }
+  return raw ? response : response.status === 204 ? null : response.json();
+}
+function readForm(form) {
+  return Object.fromEntries([...form.elements].filter((field) => field.name).map((field) => [
+    field.name, field.type === "checkbox" ? field.checked : field.type === "number" ? field.valueAsNumber : field.value.trim(),
+  ]));
+}
+function fillForm(form, data) {
+  for (const [key, value] of Object.entries(data)) {
+    const field = form.elements.namedItem(key);
+    if (!field) continue;
+    if (field.type === "checkbox") field.checked = Boolean(value);
+    else field.value = value ?? "";
+  }
+}
+function showFormError(form, message) {
+  const node = form.querySelector(".form-error");
+  node.hidden = !message;
+  node.textContent = message;
+}
+function setTheme() {
+  const theme = localStorage.getItem("eco-theme") || "dark";
+  document.documentElement.dataset.theme = theme;
+  $("#theme").textContent = theme === "dark" ? "浅色主题" : "深色主题";
+}
+$("#theme").onclick = () => {
+  localStorage.setItem("eco-theme", document.documentElement.dataset.theme === "dark" ? "light" : "dark");
+  setTheme();
+};
+
+async function show(view) {
+  state.view = view;
+  notice();
+  for (const key of Object.keys(views)) {
+    $("#view-" + key).hidden = key !== view;
+    const item = $("#navigation [data-view=" + key + "]");
+    if (view === key) item.setAttribute("aria-current", "page");
+    else item.removeAttribute("aria-current");
+  }
+  $("#view-title").textContent = views[view];
+  if (view === "memory") await loadMemories();
+  if (view === "models") await loadModels(true);
+  if (view === "personality") await loadPersonality();
+  if (view === "system") await loadSystem();
+  if (view === "extensions") await loadExtensions();
+}
+for (const node of document.querySelectorAll("button[data-view]")) node.onclick = () => run(() => show(node.dataset.view));
+for (const node of document.querySelectorAll("button[data-close]")) node.onclick = () => node.closest("dialog").close();
+for (const node of document.querySelectorAll("button[data-prompt]")) node.onclick = () => {
+  $("#chat-input").value = node.dataset.prompt;
+  $("#chat-input").focus();
+};
+
+const select = $("#chat-provider");
+function composerState() {
+  const provider = state.providers.find((item) => item.id === select.value);
+  const ready = Boolean(provider?.authorized);
+  $("#send").disabled = Boolean(state.turn) || !ready;
+  $("#stop").hidden = !state.turn;
+  $("#stop").disabled = Boolean(state.turn?.signal.aborted);
+  select.disabled = Boolean(state.turn) || !state.providers.length;
+  $("#new-chat").disabled = Boolean(state.turn);
+  $("#connect-prompt").hidden = ready;
+  $("#connect-prompt button").textContent = provider ? "授权模型请求" : "配置聊天模型";
+  $("#suggestions").hidden = !ready;
+  $("#chat-rule").textContent = ready ? "请求将发往 " + provider.name + "，对话保存在本机" : "对话保存在本机";
+}
+select.onchange = () => { state.model = select.value; composerState(); };
+
+function card(title, description, actions = []) {
+  const node = element("article", undefined, "record");
+  node.append(element("strong", title), element("p", description));
+  if (actions.length) {
+    const group = element("div", undefined, "record-actions");
+    group.append(...actions);
+    node.append(group);
+  }
+  return node;
+}
+function records(target, items, empty) {
+  $(target).replaceChildren(...(items.length ? items : [element("p", empty)]));
+}
+
+const providerForm = $("#provider-form");
+function openProvider(provider = null) {
+  state.editProvider = provider?.id;
+  providerForm.reset();
+  if (provider) fillForm(providerForm, provider);
+  $("#key-hint").textContent = provider?.has_key ? "密钥已加密。留空保留，或选择清除。" : "可留空用于无需密钥的本地模型。";
+  providerForm.elements.clear_key.disabled = !provider?.has_key;
+  showFormError(providerForm, "");
+  $("#provider-dialog").showModal();
+}
+$("#add-provider").onclick = () => openProvider();
+providerForm.elements.base_url.oninput = () => { providerForm.elements.authorized.checked = false; };
+providerForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const data = readForm(providerForm);
+  data.api_key ||= null;
+  const id = state.editProvider;
+  try { await api(id ? "providers/" + id : "providers", id ? "PUT" : "POST", data); }
+  catch (error) { showFormError(providerForm, error.message); return; }
+  $("#provider-dialog").close();
+  providerForm.reset();
+  await run(async () => { await loadModels(true); notice("模型配置已保存。"); });
+};
+
+async function loadModels(renderPage = false) {
+  const response = await api("providers");
+  state.providers = response.items;
+  state.defaultModel = response.default_id;
+  select.replaceChildren(...state.providers.map((item) => new Option(item.name + " · " + item.model, item.id)));
+  if (!select.options.length) select.add(new Option("未配置模型", ""));
+  select.value = state.model || state.defaultModel || select.options[0].value;
+  composerState();
+  if (!renderPage) return;
+  records("#providers", state.providers.map((item) => {
+    const isDefault = item.id === state.defaultModel;
+    const actions = [button("编辑", () => openProvider(item)), button("测试连接", async () => {
+      notice("正在测试模型连接…");
+      await api("providers/" + item.id + "/test", "POST");
+      notice("模型连接成功，供应商返回了文本。");
+    })];
+    if (!isDefault) actions.push(button("设为默认", async () => {
+      await api("providers/" + item.id + "/default", "PUT");
+      state.model = null;
+      await loadModels(true);
+      notice("已更新默认模型。");
+    }));
+    return card(item.name + " · " + item.model, [
+      isDefault ? "默认模型" : "", item.authorized ? "已授权" : "待授权", item.has_key ? "已保存密钥" : "无密钥",
+    ].filter(Boolean).join(" · "), actions);
+  }), "还没有模型配置。");
+  const usage = await api("usage");
+  records("#usage", usage.items.map((entry) => card(
+    (state.providers.find((item) => item.id === entry.provider_id)?.name || "历史供应商") + " · " + entry.model,
+    ["请求 " + entry.attempts + " 次", "已知输入 " + (entry.input_tokens ?? "未知"),
+      "已知输出 " + (entry.output_tokens ?? "未知"), "用量不完整 " + entry.unknown + " 次"].join(" · "),
+  )), "还没有对话用量。");
+}
+
+async function listConversations() {
+  const items = await api("conversations");
+  $("#conversations").replaceChildren(...(items.length ? items.map((item) => {
+    const node = button(item.title, () => openConversation(item.id));
+    node.title = item.title;
+    if (item.id === state.current) node.setAttribute("aria-current", "true");
+    return node;
+  }) : [element("small", "还没有历史会话")]));
+  return items;
+}
+function scrollBottom() { scroll.scrollTop = scroll.scrollHeight; }
+function bubble(message) {
+  const node = element("article", undefined, "message " + message.role);
+  const head = element("div", message.role === "user" ? "你" : state.personality?.name || "ECO", "message-head");
+  const body = element("p", message.content);
+  if (message.content || message.status === undefined) {
+    head.append(button("复制", async () => {
+      await navigator.clipboard.writeText(body.textContent);
+      notice("已复制消息。");
+    }));
+    node.append(head, body);
+  } else {
+    node.append(head);
+  }
+  if (message.status === "stopped") node.append(element("small", "已停止"));
+  if (message.status === "failed") node.append(element("small", "生成未完成"));
+  return node;
+}
+function renderMessages(move = true) {
+  $("#empty-chat").hidden = Boolean(state.turn) || state.items.length > 0;
+  $("#older").hidden = !state.hasOlder;
+  $("#messages").replaceChildren(...state.items.map(bubble));
+  if (move) scrollBottom();
+}
+function retry(userId) {
+  if (!userId || $("#retry")) return;
+  const node = button("重试回答", () => send({retry_id:userId}));
+  node.id = "retry";
+  $("#chat-feedback").append(node);
+}
+async function refreshChat(id = state.current) {
+  const value = await api("conversations/" + id + "/messages");
+  if (state.current !== id) return;
+  state.items = value.items;
+  state.hasOlder = value.has_more;
+  renderMessages();
+  const last = state.items.at(-1);
+  if (last?.role === "user") retry(last.id);
+  else if (last && last.status !== "complete") retry(state.items.findLast((item) => item.role === "user")?.id);
+}
+async function openConversation(id) {
+  if (state.turn) { notice("请先停止或等待当前回答。"); return; }
+  await show("chat");
+  state.current = id;
+  localStorage.setItem("eco-conversation", id);
+  $("#chat-feedback").replaceChildren();
+  await refreshChat(id);
+  await listConversations();
+}
+$("#new-chat").onclick = () => run(async () => {
+  const item = await api("conversations", "POST");
+  await openConversation(item.id);
+  $("#chat-input").value = "";
+  $("#chat-input").focus();
+});
+$("#older").onclick = () => run(async () => {
+  const id = state.current;
+  const distance = scroll.scrollHeight - scroll.scrollTop;
+  const value = await api("conversations/" + id + "/messages?before=" + state.items[0].id);
+  if (id !== state.current || state.turn) return;
+  state.items.unshift(...value.items);
+  state.hasOlder = value.has_more;
+  renderMessages(false);
+  scroll.scrollTop = scroll.scrollHeight - distance;
+});
+
+async function readEvents(response, action) {
+  let buffer = "";
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    buffer += chunk;
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    for (const line of lines) if (line) action(JSON.parse(line));
+  }
+  if (buffer.trim()) action(JSON.parse(buffer));
+}
+async function waitForRelease() {
+  for (let index = 0; index < 15; index += 1) {
+    if (!(await api("status")).active_conversations) return;
+    await new Promise((resolve) => setTimeout(resolve, 70));
+  }
+}
+async function send(data) {
+  if (state.turn) return;
+  if (!state.providers.some((item) => item.id === select.value && item.authorized)) {
+    notice("请先在模型中心授权模型请求。", true);
+    return;
+  }
+  const turn = new AbortController();
+  state.turn = turn;
+  composerState();
+  let ended = false;
+  let started = false;
+  let outputStarted = false;
+  let userId = data.retry_id;
+  const output = bubble({role:"assistant", content:"正在生成…"});
+  const body = output.querySelector("p");
+  $("#chat-feedback").replaceChildren();
+  $("#empty-chat").hidden = true;
+  notice();
+  try {
+    if (!state.current) {
+      const conversation = await api("conversations", "POST");
+      state.current = conversation.id;
+      localStorage.setItem("eco-conversation", state.current);
+    }
+    if (data.text) $("#messages").append(bubble({role:"user", content:data.text}));
+    $("#messages").append(output);
+    scrollBottom();
+    const response = await api("conversations/" + state.current + "/chat", "POST", {...data, provider_id:select.value},
+      {signal:turn.signal, raw:true});
+    await readEvents(response, (event) => {
+      if (event.type === "start") {
+        started = true;
+        userId = event.user_id;
+        if (data.text && $("#chat-input").value.trim() === data.text) $("#chat-input").value = "";
+      }
+      if (event.type === "delta") {
+        if (!outputStarted) body.textContent = "";
+        outputStarted = true;
+        body.append(event.text);
+        scrollBottom();
+      }
+      if (event.type === "memory_saved") $("#chat-feedback").append(element("p", event.created ? "已保存到记忆中心。" : "此记忆已存在。"));
+      if (event.type === "memory_candidate") $("#chat-feedback").append(button("审核并保存记忆", () => openMemory(event.memory)));
+      if (event.type === "error") notice(event.message, true);
+      if (event.type === "done") ended = true;
+    });
+    if (!ended) notice("连接中断，可重试这条消息。", true);
+  } catch (error) {
+    if (error.name === "AbortError") notice("已停止生成。");
+    else notice(error.message, true);
+  } finally {
+    try {
+      if (turn.signal.aborted && started) await waitForRelease();
+    } catch (error) {
+      notice(error.message, true);
+    }
+    state.turn = null;
+    composerState();
+    if (state.current) await run(async () => { await refreshChat(); await listConversations(); });
+    else renderMessages();
+    if (!ended && userId && state.items.at(-1)?.status !== "complete") retry(userId);
+  }
+}
+$("#stop").onclick = () => { state.turn?.abort(); composerState(); };
+$("#composer").onsubmit = (event) => {
+  event.preventDefault();
+  const text = $("#chat-input").value.trim();
+  if (text) run(() => send({text}));
+};
+$("#chat-input").onkeydown = (event) => {
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+    event.preventDefault();
+    $("#composer").requestSubmit();
+  }
+};
+
+const memoryForm = $("#memory-form");
+$("#memory-filter").add(new Option("全部分类", ""));
+for (const [key, title] of Object.entries(kinds)) {
+  $("#memory-filter").add(new Option(title, key));
+  memoryForm.elements.kind.add(new Option(title, key));
+}
+function openMemory(memory = null) {
+  state.editMemory = memory?.id;
+  memoryForm.reset();
+  if (memory) fillForm(memoryForm, memory);
+  showFormError(memoryForm, "");
+  $("#memory-dialog").showModal();
+}
+$("#new-memory").onclick = () => openMemory();
+let revision = 0;
+async function loadMemories(more = false) {
+  const renderId = ++revision;
+  const offset = more ? state.offset : 0;
+  const query = new URLSearchParams({q:$("#memory-search").value.trim(), offset});
+  if ($("#memory-filter").value) query.set("kind", $("#memory-filter").value);
+  const [result, privacy] = await Promise.all([api("memories?" + query), api("privacy")]);
+  if (renderId !== revision) return;
+  state.offset = offset + result.items.length;
+  $("#more-memory").hidden = !result.has_more;
+  $("#memory-toggle").checked = privacy.memory_enabled;
+  $("#new-memory").disabled = !privacy.memory_enabled;
+  const cards = result.items.map((item) => {
+    const node = card([kinds[item.kind], item.sensitivity === "private" ? "私密" : "普通", item.active ? "有效" : "停用"].join(" · "),
+      item.content, [button("编辑", () => openMemory(item)), button("删除", async () => {
+        if (!window.confirm("永久删除这条记忆？")) return;
+        await api("memories/" + item.id, "DELETE");
+        await loadMemories();
+        notice("记忆已删除。");
+      })]);
+    node.append(element("small", "重要度 " + item.importance + " · 可信度 " + item.confidence + " · " + new Date(item.updated_at).toLocaleString()));
+    return node;
+  });
+  if (more) $("#memory-list").append(...cards);
+  else records("#memory-list", cards, "没有找到记忆。");
+}
+let searchTimer;
+$("#memory-search").oninput = () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => run(loadMemories), 180);
+};
+$("#memory-filter").onchange = () => run(loadMemories);
+$("#more-memory").onclick = () => run(() => loadMemories(true));
+$("#memory-toggle").onchange = (event) => run(async () => {
+  const enabled = event.target.checked;
+  await api("privacy", "PUT", {...await api("privacy"), memory_enabled:enabled});
+  await loadMemories();
+  notice(enabled ? "已启用记忆。" : "已停用记忆保存和检索。");
+});
+$("#export-memory").onclick = () => run(async () => {
+  if (!window.confirm("导出的 JSON 含全部记忆，包括私密分类。继续？")) return;
+  const response = await api("memories/export", "GET", undefined, {raw:true});
+  const url = URL.createObjectURL(await response.blob());
+  const link = element("a");
+  link.href = url;
+  link.download = "eco-memories.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+memoryForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const data = readForm(memoryForm);
+  const id = state.editMemory;
+  try {
+    await api(id ? "memories/" + id : "memories", id ? "PUT" : "POST", data).catch((error) => {
+      if (!id && error.status === 409 && error.payload.existing &&
+          window.confirm("已有记忆：" + error.payload.existing.content + "\n确定替换为本次内容？")) {
+        return api("memories", "POST", {...data, replace_conflict:true});
+      }
+      throw error;
+    });
+  } catch (error) { showFormError(memoryForm, error.message); return; }
+  $("#memory-dialog").close();
+  await run(async () => {
+    if (state.view === "memory") await loadMemories();
+    notice("记忆已保存。");
+  });
+};
+
+async function loadPersonality() {
+  state.personality = await api("personality");
+  fillForm($("#personality"), state.personality);
+}
+$("#personality").onsubmit = (event) => {
+  event.preventDefault();
+  run(async () => {
+    state.personality = await api("personality", "PUT", readForm(event.target));
+    if (!state.turn) renderMessages(false);
+    notice("个性配置已保存。");
+  });
+};
+function statusInfo(status) {
+  $("#service-status").textContent = status.status === "ready" ? "本地服务在线" : "服务不可用";
+  $("#status-dot").toggleAttribute("data-ready", status.status === "ready");
+}
+async function loadSystem() {
+  const [status, privacy] = await Promise.all([api("status"), api("privacy")]);
+  statusInfo(status);
+  $("#system-info").replaceChildren(element("h3", "ECO " + status.version),
+    element("p", "本地服务在线 · " + status.active_conversations + " 个会话正在生成"),
+    element("p", "数据目录：" + status.data_directory));
+  fillForm($("#privacy"), privacy);
+  const names = {
+    "model.probe.ok":"模型连接成功", "model.saved":"保存模型", "model.default_changed":"切换默认模型",
+    "personality.saved":"保存个性", "privacy.saved":"保存隐私", "memory.saved":"保存记忆",
+    "memory.updated":"更新记忆", "memory.deleted":"删除记忆",
+  };
+  records("#audit", status.audit.map((item) =>
+    element("li", new Date(item.created_at).toLocaleString() + " · " + (names[item.event] || item.event))), "还没有操作记录。");
+}
+$("#privacy").onsubmit = (event) => {
+  event.preventDefault();
+  run(async () => { await api("privacy", "PUT", readForm(event.target)); await loadSystem(); notice("隐私设置已保存。"); });
+};
+async function loadExtensions() {
+  const status = await api("status");
+  records("#extension-list", status.extensions.map((item) => card(item.title, item.status + " · " + item.description)), "没有扩展。");
+}
+
+setTheme();
+composerState();
+if (matchMedia("(max-width: 740px)").matches) $("#history").open = false;
+run(async () => {
+  const [status, history] = await Promise.all([api("status"), listConversations(), loadModels(), loadPersonality()]);
+  statusInfo(status);
+  const previous = localStorage.getItem("eco-conversation");
+  const first = history.find((item) => item.id === previous) || history[0];
+  if (first && state.view === "chat" && !state.current && !state.turn) await openConversation(first.id);
+});

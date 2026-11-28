@@ -1,0 +1,164 @@
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+from .security import Vault
+
+
+def now() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds")
+
+
+def data_directory() -> Path:
+    default = (
+        Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ECO"
+        if os.name == "nt" else Path.home() / ".local" / "share" / "eco"
+    )
+    return Path(os.getenv("ECO_DATA_DIR") or default).expanduser().resolve()
+
+
+class Store:
+    def __init__(self, directory: Path):
+        self.directory = directory
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.database = directory / "eco.sqlite3"
+        self.database.touch(mode=0o600, exist_ok=True)
+        self.vault = Vault(directory)
+        with self.connect() as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.executescript("""
+                CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS providers (
+                    id TEXT PRIMARY KEY, config TEXT NOT NULL, secret BLOB
+                );
+                CREATE TABLE IF NOT EXISTS conversations (
+                    id TEXT PRIMARY KEY, title TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS messages (
+                    id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL,
+                    role TEXT NOT NULL, content TEXT NOT NULL, status TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(conversation_id) REFERENCES conversations(id)
+                );
+                CREATE INDEX IF NOT EXISTS messages_conversation
+                    ON messages(conversation_id, id);
+                CREATE TABLE IF NOT EXISTS memories (
+                    id TEXT PRIMARY KEY, kind TEXT NOT NULL, content TEXT NOT NULL,
+                    source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    importance INTEGER NOT NULL, confidence REAL NOT NULL,
+                    sensitivity TEXT NOT NULL, active INTEGER NOT NULL,
+                    normalized TEXT NOT NULL, subject TEXT,
+                    UNIQUE(kind, normalized)
+                );
+                CREATE TABLE IF NOT EXISTS usage (
+                    id INTEGER PRIMARY KEY, provider_id TEXT NOT NULL, model TEXT NOT NULL,
+                    input_tokens INTEGER, output_tokens INTEGER, status TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS audit (
+                    id INTEGER PRIMARY KEY, event TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+            """)
+
+    @contextmanager
+    def connect(self):
+        connection = sqlite3.connect(self.database, timeout=10)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    def rows(self, command, parameters=()):
+        with self.connect() as connection:
+            return [dict(row) for row in connection.execute(command, parameters)]
+
+    def setting(self, name, default=None):
+        rows = self.rows("SELECT value FROM settings WHERE name=?", (name,))
+        return json.loads(rows[0]["value"]) if rows else default
+
+    def set_setting(self, name, value):
+        with self.connect() as connection:
+            connection.execute(
+                "INSERT INTO settings VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+                (name, json.dumps(value, ensure_ascii=False)),
+            )
+
+    def providers(self):
+        return [
+            {"id": row["id"], **json.loads(row["config"]), "has_key": bool(row["has_key"])}
+            for row in self.rows("SELECT id, config, secret IS NOT NULL AS has_key FROM providers ORDER BY rowid")
+        ]
+
+    def provider(self, provider_id):
+        rows = self.rows("SELECT config, secret FROM providers WHERE id=?", (provider_id,))
+        if not rows:
+            return None
+        row = rows[0]
+        return json.loads(row["config"]), self.vault.decrypt(row["secret"])
+
+    def save_provider(self, provider_id, config, secret, clear_key):
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute("SELECT config, secret FROM providers WHERE id=?", (provider_id,)).fetchone()
+            if existing and secret is None and not clear_key:
+                if json.loads(existing["config"])["base_url"] != config["base_url"]:
+                    raise ValueError("更换 API 地址时，请重新输入密钥或选择清除密钥")
+                encrypted = existing["secret"]
+            else:
+                encrypted = self.vault.encrypt(secret) if secret else None
+            connection.execute(
+                "INSERT INTO providers VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET config=excluded.config, secret=excluded.secret",
+                (provider_id, json.dumps(config, ensure_ascii=False), encrypted),
+            )
+
+    def create_conversation(self):
+        record = {"id": uuid4().hex, "title": "新会话", "updated_at": now()}
+        with self.connect() as connection:
+            connection.execute("INSERT INTO conversations VALUES (:id, :title, :updated_at)", record)
+        return record
+
+    def conversations(self):
+        return self.rows("SELECT * FROM conversations ORDER BY updated_at DESC, rowid DESC")
+
+    def messages(self, conversation_id, before=None, limit=100, context=False):
+        condition = " AND status='complete'" if context else ""
+        return list(reversed(self.rows(
+            f"""SELECT id, role, content, status, created_at FROM messages
+                WHERE conversation_id=? AND (? IS NULL OR id < ?){condition}
+                ORDER BY id DESC LIMIT ?""",
+            (conversation_id, before, before, limit),
+        )))
+
+    def append_message(self, conversation_id, role, content, status="complete"):
+        with self.connect() as connection:
+            timestamp = now()
+            cursor = connection.execute(
+                "INSERT INTO messages(conversation_id, role, content, status, created_at) VALUES (?, ?, ?, ?, ?)",
+                (conversation_id, role, content, status, timestamp),
+            )
+            title = " ".join(content.split())[:44] if role == "user" else None
+            connection.execute(
+                """UPDATE conversations SET updated_at=?,
+                   title=CASE WHEN title='新会话' THEN COALESCE(?,title) ELSE title END WHERE id=?""",
+                (timestamp, title, conversation_id),
+            )
+            return cursor.lastrowid
+
+    def record_usage(self, provider_id, model, usage, status):
+        with self.connect() as connection:
+            connection.execute(
+                """INSERT INTO usage(provider_id, model, input_tokens, output_tokens, status, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (provider_id, model, usage[0], usage[1], status, now()),
+            )
+
+    def audit(self, event):
+        with self.connect() as connection:
+            connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", (event, now()))

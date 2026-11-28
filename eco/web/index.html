@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>ECO 智能管家</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/app.js" type="module"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="mark" aria-hidden="true">✦</span><div><strong>ECO</strong><span>个人 AI 智能管家</span></div></div>
+    <button id="new-chat" class="new-chat">＋ 新建会话</button>
+    <nav id="navigation" aria-label="主导航">
+      <button data-view="chat" aria-current="page">◈ <span>对话</span></button>
+      <button data-view="memory">▤ <span>记忆中心</span></button>
+      <button data-view="models">⊞ <span>模型中心</span></button>
+      <button data-view="personality">◇ <span>个性设置</span></button>
+      <button data-view="system">⚙ <span>系统设置</span></button>
+      <button data-view="extensions">⊕ <span>扩展中心</span></button>
+    </nav>
+    <details class="history" id="history" open>
+      <summary>历史会话</summary>
+      <div id="conversations"></div>
+    </details>
+    <div class="sidebar-foot"><span id="status-dot"></span><span id="service-status">连接服务中</span></div>
+  </aside>
+
+  <main>
+    <header class="topbar">
+      <div><p class="topline">ECO 工作区</p><h1 id="view-title">对话</h1></div>
+      <div class="top-actions">
+        <label class="model-picker"><span>当前模型</span><select id="chat-provider" aria-label="当前模型"></select></label>
+        <button class="quiet" id="theme" aria-label="切换深浅主题">切换主题</button>
+      </div>
+    </header>
+    <p class="notice" id="notice" role="status" hidden></p>
+
+    <section id="view-chat" class="chat" aria-label="对话">
+      <div class="chat-scroll" id="chat-scroll">
+        <div id="empty-chat" class="welcome">
+          <span class="welcome-mark" aria-hidden="true">✦</span>
+          <h2>今天想聊点什么？</h2>
+          <p>在这里记录想法、整理计划，或聊聊日常。</p>
+          <div id="connect-prompt"><button data-view="models" class="primary">配置聊天模型</button></div>
+          <div class="suggestions" id="suggestions" hidden>
+            <button data-prompt="帮我整理今天的计划。">整理今天的计划<span>↗</span></button>
+            <button data-prompt="我想聊聊今天过得怎么样。">聊聊今天<span>↗</span></button>
+            <button data-prompt="请记住：">记下一条偏好<span>↗</span></button>
+          </div>
+        </div>
+        <button id="older" class="quiet load-older" hidden>加载更早的消息</button>
+        <div id="messages" class="messages"></div>
+        <div id="chat-feedback" class="chat-feedback" aria-live="polite"></div>
+      </div>
+      <div class="compose-area">
+        <form id="composer" class="composer">
+          <label class="sr-only" for="chat-input">消息</label>
+          <textarea id="chat-input" rows="2" maxlength="16000" required placeholder="给 ECO 发消息…"></textarea>
+          <div class="compose-actions"><span id="chat-rule">对话保存在本机</span><button class="quiet" id="stop" type="button" hidden>停止生成</button><button class="primary" id="send" type="submit">发送 ↑</button></div>
+        </form>
+      </div>
+    </section>
+
+    <section id="view-memory" class="page" hidden>
+      <div class="page-intro"><h2>记忆中心</h2><p>查看、搜索并管理 ECO 保存的记忆。</p></div>
+      <div class="toolbar">
+        <label><span>搜索记忆</span><input id="memory-search" type="search" maxlength="200" placeholder="搜索内容"></label>
+        <label><span>分类</span><select id="memory-filter"></select></label>
+        <button id="new-memory" class="primary">新增记忆</button>
+        <button id="export-memory" class="quiet">导出 JSON</button>
+      </div>
+      <label class="check"><input type="checkbox" id="memory-toggle"> 启用记忆功能</label>
+      <div id="memory-list" class="record-list"></div>
+      <button id="more-memory" class="quiet" hidden>加载更多</button>
+    </section>
+
+    <section id="view-models" class="page" hidden>
+      <div class="page-intro"><h2>模型中心</h2><p>可配置多个 OpenAI-compatible 供应商及模型。</p></div>
+      <div id="providers" class="record-list"></div>
+      <button id="add-provider" class="primary">添加模型</button>
+      <h3>Token 使用量</h3>
+      <div id="usage" class="record-list"></div>
+    </section>
+
+    <section id="view-personality" class="page" hidden>
+      <div class="page-intro"><h2>个性设置</h2><p>同一套个性配置适用于所有已配置模型。</p></div>
+      <form id="personality" class="panel form-grid">
+        <label>智能体名称<input name="name" required maxlength="40"></label>
+        <label>默认语言<input name="language" required maxlength="50"></label>
+        <label>交流风格<input name="style" required maxlength="100"></label>
+        <label>回答详细程度<select name="detail"><option>简洁</option><option>适中</option><option>详细</option></select></label>
+        <label>当前模式<select name="mode"><option>日常聊天</option><option>工作</option></select></label>
+        <label>主动服务程度<select name="proactivity"><option>低</option><option>适中</option><option>高</option></select><small>仅保存偏好，后台主动服务尚未接入。</small></label>
+        <label>工作模式<textarea name="work" maxlength="250"></textarea></label>
+        <label>日常聊天模式<textarea name="daily" maxlength="250"></textarea></label>
+        <label>用户偏好<textarea name="preferences" maxlength="400"></textarea></label>
+        <label>行为边界<textarea name="boundaries" maxlength="400"></textarea></label>
+        <label class="wide">未来语音偏好<input name="voice" maxlength="120"><small>仅保存偏好，语音尚未接入。</small></label>
+        <div class="wide"><button class="primary">保存个性</button></div>
+      </form>
+    </section>
+
+    <section id="view-system" class="page" hidden>
+      <div class="page-intro"><h2>系统设置</h2><p>查看本地服务、隐私和日志。</p></div>
+      <div class="panel" id="system-info"></div>
+      <form class="panel" id="privacy">
+        <h3>隐私</h3>
+        <label class="check"><input name="memory_enabled" type="checkbox">启用记忆功能</label>
+        <label class="check"><input name="identify_memory" type="checkbox">识别可保存的记忆并等待确认</label>
+        <label class="check"><input name="share_memory" type="checkbox">允许发送相关的非私密记忆给已授权供应商</label>
+        <label class="check"><input name="share_history" type="checkbox">允许发送必要的近期对话给已授权供应商</label>
+        <button class="primary">保存隐私设置</button>
+      </form>
+      <div class="panel"><h3>最近操作记录</h3><ul id="audit"></ul></div>
+    </section>
+
+    <section id="view-extensions" class="page" hidden>
+      <div class="page-intro"><h2>扩展中心</h2><p>查看计划中的扩展及其接入状态。</p></div>
+      <div id="extension-list" class="record-list"></div>
+    </section>
+  </main>
+
+  <dialog id="provider-dialog">
+    <form id="provider-form" class="form-grid">
+      <h2 class="wide">模型配置</h2>
+      <label>供应商名称<input name="name" required maxlength="80" placeholder="例如，本地推理"></label>
+      <label>模型名称<input name="model" required maxlength="160"></label>
+      <label class="wide">API 基础地址<input name="base_url" type="url" required maxlength="400" placeholder="https://provider.example/v1"></label>
+      <label class="wide">API 密钥<input name="api_key" type="password" maxlength="4096" autocomplete="new-password"><small id="key-hint">密钥保存在本机，可兼容不需要密钥的服务。</small></label>
+      <label class="check wide"><input name="clear_key" type="checkbox"> 清除已保存密钥</label>
+      <label>超时（秒）<input name="timeout" type="number" required min="2" max="180" value="60"></label>
+      <label>最大输出 Token<input name="max_output" type="number" required min="32" max="8192" value="800"></label>
+      <label>上下文预算<input name="context_budget" type="number" required min="2048" max="128000" value="12000"></label>
+      <label class="check"><input name="stream" type="checkbox" checked> 启用供应商流式输出</label>
+      <label class="check wide"><input name="authorized" type="checkbox"> 允许 ECO 将请求及隐私设置允许的上下文发送到该 API 地址</label>
+      <p class="form-error wide" role="alert" hidden></p>
+      <div class="dialog-actions wide"><button type="button" class="quiet" data-close>取消</button><button class="primary">保存模型</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="memory-dialog">
+    <form id="memory-form" class="form-grid">
+      <h2 class="wide">管理记忆</h2>
+      <label>分类<select name="kind"></select></label>
+      <label>敏感等级<select name="sensitivity"><option value="normal">普通</option><option value="private">私密 · 仅本地</option></select></label>
+      <label class="wide">内容<textarea name="content" required maxlength="1200" rows="5"></textarea></label>
+      <label>重要程度<input name="importance" type="number" min="1" max="5" required value="3"></label>
+      <label>可信程度<input name="confidence" type="number" min="0" max="1" step="0.01" required value="1"></label>
+      <label class="check wide"><input name="active" type="checkbox" checked> 有效记忆</label>
+      <p class="form-error wide" role="alert" hidden></p>
+      <div class="dialog-actions wide"><button type="button" class="quiet" data-close>取消</button><button class="primary">保存记忆</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

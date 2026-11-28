@@ -83,7 +83,7 @@ ECO 负责需求理解、记忆、决策及任务调度。DeskBox 负责专业�
 
 ## 10. 已有接口与协议差异
 
-ECO `main` 目前只有文档，暂无运行时、外部端点或既有数据格式。Windows 独立后台服务是部署目标，语言、运行时和存储待 P0 决策。
+ECO Alpha 采用 Python 3.12、FastAPI 与 SQLite。本机 UI 使用 ECO 自身的 HTTP API 及 NDJSON 流。Alpha 未暴露 DeskBox 端点，不绑定共享协议传输和认证方式。
 
 DeskBox 静态核对基于 `main` 的 `bc9f0ed`。桌面端使用 C# WinForms 和 .NET Framework 4.8，另有 TypeScript Cloudflare Worker。
 
@@ -93,4 +93,10 @@ DeskBox 静态核对基于 `main` 的 `bc9f0ed`。桌面端使用 C# WinForms �
 | Worker 的同步与 AI 交换用于已有客户端和云端流程 | 尚未发现可供 ECO 采用的共享 Schema、统一任务生命周期和取消语义、事件契约或兼容性证据 |
 | 桌面端内部工具注册和工作流执行逻辑 | 可由 DeskBox 自己在公开接口后封装。共享客户端只依赖公开能力标识和输入输出契约 |
 
-静态核对用于识别边界。模拟服务、契约测试和真实兼容性验证尚未实施。[DeskBox 源码基准](https://github.com/zong-technology/DeskBox/tree/bc9f0ed77f87540fbaa51218b59851b0f5f15e1a)
+静态核对用于识别边界。ECO Alpha 有初步模拟契约测试，完整共享模拟服务与真实兼容性验证尚待实施。[DeskBox 源码基准](https://github.com/zong-technology/DeskBox/tree/bc9f0ed77f87540fbaa51218b59851b0f5f15e1a)
+
+## Alpha ECO 侧适配预留（草案）
+
+`eco/integrations.py` 提供 Pydantic 请求、任务和事件类型，可导出 JSON Schema 供设计评审。任务合同涵盖提交、查询和取消。DeskBox 适配约定还涵盖发现、身份验证、能力与数据查询、结果、事件读取、授权和审计。类型及操作名为 ECO 侧内部设计，双方仍需确认传输和线格式。
+
+`tests/test_eco.py` 使用隔离的模拟适配器验证草案模型的状态转换、有效结果、鉴权拒绝、幂等和事件序列化。测试未连接真实 DeskBox。完整模拟服务与契约用例仍按 P5 路线推进。
