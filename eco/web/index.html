@@ -14,6 +14,7 @@
     <button id="new-chat" class="new-chat">＋ 新建会话</button>
     <nav id="navigation" aria-label="主导航">
       <button data-view="chat" aria-current="page">◈ <span>对话</span></button>
+      <button data-view="tasks">☷ <span>待办</span></button>
       <button data-view="memory">▤ <span>记忆中心</span></button>
       <button data-view="models">⊞ <span>模型中心</span></button>
       <button data-view="personality">◇ <span>个性设置</span></button>
@@ -61,6 +62,14 @@
           <div class="compose-actions"><span id="chat-rule">对话保存在本机</span><button class="quiet" id="stop" type="button" hidden>停止生成</button><button class="primary" id="send" type="submit">发送 ↑</button></div>
         </form>
       </div>
+    </section>
+
+    <section id="view-tasks" class="page" hidden aria-label="待办事项">
+      <button id="add-task" class="primary">＋ 新建待办</button>
+      <h2>待完成</h2>
+      <div id="open-tasks" class="record-list"></div>
+      <h2>已完成</h2>
+      <div id="completed-tasks" class="record-list"></div>
     </section>
 
     <section id="view-memory" class="page" hidden>
@@ -121,6 +130,17 @@
       <div id="extension-list" class="record-list"></div>
     </section>
   </main>
+
+  <dialog id="task-dialog" aria-labelledby="task-dialog-title">
+    <form id="task-form" class="form-grid">
+      <h2 class="wide" id="task-dialog-title">新建待办</h2>
+      <label class="wide">标题<input name="title" required maxlength="160" autofocus></label>
+      <label>截止日期<input name="due_on" type="date"></label>
+      <label class="wide">备注<textarea name="notes" maxlength="2000" rows="4"></textarea></label>
+      <p class="form-error wide" role="alert" hidden></p>
+      <div class="dialog-actions wide"><button class="quiet" type="button" data-close>取消</button><button type="submit" class="primary">保存待办</button></div>
+    </form>
+  </dialog>
 
   <dialog id="provider-dialog">
     <form id="provider-form" class="form-grid">

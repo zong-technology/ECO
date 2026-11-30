@@ -1,7 +1,7 @@
 import json
 import os
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -61,6 +61,10 @@ class Store:
                 );
                 CREATE TABLE IF NOT EXISTS audit (
                     id INTEGER PRIMARY KEY, event TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS tasks (
+                    id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL,
+                    due_on TEXT, completed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
             """)
 
@@ -162,3 +166,46 @@ class Store:
     def audit(self, event):
         with self.connect() as connection:
             connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", (event, now()))
+
+    def tasks(self):
+        return self.rows("""
+            SELECT * FROM tasks ORDER BY completed_at IS NOT NULL,
+                CASE WHEN completed_at IS NULL THEN due_on IS NULL END,
+                CASE WHEN completed_at IS NULL THEN due_on END, updated_at DESC, rowid DESC
+        """)
+
+    def create_task(self, details):
+        return self._write_task(
+            """INSERT INTO tasks(id, title, notes, due_on, created_at, updated_at)
+               VALUES (:id, :title, :notes, :due_on, :timestamp, :timestamp) RETURNING *""",
+            {**details, "id": uuid4().hex}, "task.created",
+        )
+
+    def update_task(self, task_id, details):
+        return self._write_task(
+            """UPDATE tasks SET title=:title, notes=:notes, due_on=:due_on, updated_at=:timestamp
+               WHERE id=:id RETURNING *""",
+            {**details, "id": task_id}, "task.updated",
+        )
+
+    def set_task_completed(self, task_id, completed):
+        return self._write_task(
+            """UPDATE tasks SET
+                   updated_at=CASE WHEN (completed_at IS NOT NULL) = :completed THEN updated_at ELSE :timestamp END,
+                   completed_at=CASE WHEN :completed THEN COALESCE(completed_at, :timestamp) ELSE NULL END
+               WHERE id=:id RETURNING *""",
+            {"id": task_id, "completed": completed}, "task.completed" if completed else "task.reopened",
+        )
+
+    def delete_task(self, task_id):
+        self._write_task("DELETE FROM tasks WHERE id=:id RETURNING id", {"id": task_id}, "task.deleted")
+
+    def _write_task(self, command, parameters, event):
+        timestamp = now()
+        with self.connect() as connection:
+            with closing(connection.execute(command, {**parameters, "timestamp": timestamp})) as cursor:
+                task = cursor.fetchone()
+            if task is None:
+                raise LookupError("待办不存在")
+            connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", (event, timestamp))
+            return dict(task)

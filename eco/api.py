@@ -16,7 +16,7 @@ from .integrations import extensions
 from .memory import Kind, Memory, MemoryConflict
 from .models import GatewayError
 from .security import browser_allowed, is_loopback
-from .settings import ChatInput, Personality, Privacy, Provider
+from .settings import ChatInput, Personality, Privacy, Provider, TaskDetails, TaskStatus
 from .store import Store, data_directory
 
 WEB = Path(__file__).with_name("web")
@@ -227,5 +227,25 @@ def create_app(directory=None, transport=None):
         if not core.memory.delete(memory_id):
             raise LookupError("记忆不存在")
         store.audit("memory.deleted")
+
+    @app.get("/api/tasks")
+    async def tasks():
+        return {"items": store.tasks()}
+
+    @app.post("/api/tasks", status_code=201)
+    async def add_task(payload: TaskDetails):
+        return store.create_task(payload.model_dump(mode="json"))
+
+    @app.put("/api/tasks/{task_id}")
+    async def edit_task(task_id: str, payload: TaskDetails):
+        return store.update_task(task_id, payload.model_dump(mode="json"))
+
+    @app.patch("/api/tasks/{task_id}/status")
+    async def set_task_status(task_id: str, payload: TaskStatus):
+        return store.set_task_completed(task_id, payload.completed)
+
+    @app.delete("/api/tasks/{task_id}", status_code=204)
+    async def delete_task(task_id: str):
+        store.delete_task(task_id)
 
     return app

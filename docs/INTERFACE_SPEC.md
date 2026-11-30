@@ -85,6 +85,8 @@ ECO 负责需求理解、记忆、决策及任务调度。DeskBox 负责专业�
 
 ECO Alpha 采用 Python 3.12、FastAPI 与 SQLite。本机 UI 使用 ECO 自身的 HTTP API 及 NDJSON 流。Alpha 未暴露 DeskBox 端点，不绑定共享协议传输和认证方式。
 
+本机待办使用 `GET/POST /api/tasks`、`PUT/DELETE /api/tasks/{id}` 和 `PATCH /api/tasks/{id}/status`。其中完成时间记录用户的手动标记，DeskBox 任务仍遵循本协议的状态与结果约定。
+
 DeskBox 静态核对基于 `main` 的 `bc9f0ed`。桌面端使用 C# WinForms 和 .NET Framework 4.8，另有 TypeScript Cloudflare Worker。
 
 | 已有实现 | 与统一协议的差异和预留 |

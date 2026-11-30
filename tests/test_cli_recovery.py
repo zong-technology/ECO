@@ -91,7 +91,7 @@ def stop(process):
 
 
 class CLIRecoveryTests(unittest.TestCase):
-    def test_restart_and_restore_conversation_memory_and_credentials(self):
+    def test_restart_and_restore_local_data_and_credentials(self):
         with tempfile.TemporaryDirectory() as temporary, ThreadingHTTPServer(
             ("127.0.0.1", 0), SyntheticProvider,
         ) as upstream:
@@ -109,6 +109,12 @@ class CLIRecoveryTests(unittest.TestCase):
                     memory_id = client.post("/memories", json={
                         "kind": "fact", "content": "我的测试颜色是青色",
                     }).raise_for_status().json()["memory"]["id"]
+                    task_id = client.post("/tasks", json={
+                        "title": "检查备份", "due_on": "2032-05-01",
+                    }).raise_for_status().json()["id"]
+                    task = client.patch(f"/tasks/{task_id}/status", json={
+                        "completed": True,
+                    }).raise_for_status().json()
                     client.put("/personality", json={"name": "备份测试"}).raise_for_status()
                     messages = f"/conversations/{conversation_id}/messages"
                     response = client.post(f"/conversations/{conversation_id}/chat", json={"text": "测试数据"})
@@ -121,13 +127,16 @@ class CLIRecoveryTests(unittest.TestCase):
                 with launch_eco(original) as client:
                     self.assertEqual(client.get(messages).raise_for_status().json()["items"][-1]["content"], TEST_REPLY)
                     self.assertEqual(client.get("/memories").raise_for_status().json()["items"][0]["id"], memory_id)
+                    self.assertEqual(client.get("/tasks").raise_for_status().json()["items"], [task])
                     client.delete(f"/memories/{memory_id}").raise_for_status()
+                    client.delete(f"/tasks/{task_id}").raise_for_status()
 
                 restored = Path(temporary) / "restored"
                 shutil.copytree(backup, restored)
                 with launch_eco(restored) as client:
                     self.assertEqual(client.get(messages).raise_for_status().json()["items"][-1]["content"], TEST_REPLY)
                     self.assertEqual(client.get("/memories").raise_for_status().json()["items"][0]["id"], memory_id)
+                    self.assertEqual(client.get("/tasks").raise_for_status().json()["items"], [task])
                     self.assertEqual(client.get("/personality").raise_for_status().json()["name"], "备份测试")
                     providers = client.get("/providers").raise_for_status()
                     self.assertEqual(providers.json()["default_id"], provider_id)

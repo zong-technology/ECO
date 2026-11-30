@@ -1,12 +1,23 @@
+from datetime import date
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from typing import Literal
 
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class TaskDetails(Input):
+    title: str = Field(min_length=1, max_length=160)
+    notes: str = Field(default="", max_length=2000)
+    due_on: date | None = None
+
+
+class TaskStatus(Input):
+    completed: StrictBool
 
 
 class Provider(Input):

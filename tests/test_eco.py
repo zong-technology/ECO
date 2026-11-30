@@ -74,6 +74,49 @@ class AppTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return [json.loads(line) for line in response.text.splitlines()]
 
+    def test_local_task_lifecycle_order_and_privacy(self):
+        self.assertEqual(self.client.post("/api/tasks", json={"title": "   "}).status_code, 422)
+        self.assertEqual(self.client.post("/api/tasks", json={"title": "日期", "due_on": "2032-02-30"}).status_code, 422)
+        self.assertEqual(self.client.post("/api/tasks", json={"title": "跨站"},
+                                          headers={"Origin": "https://other.example"}).status_code, 403)
+        titles = ("整理台灯", "记一份清单", "检查备份")
+        dates = (None, "2032-05-05", "2032-05-01")
+        ids = []
+        for title, due_on in zip(titles, dates, strict=True):
+            response = self.client.post("/api/tasks", json={"title": title, "due_on": due_on})
+            self.assertEqual(response.status_code, 201)
+            ids.append(response.json()["id"])
+        self.assertEqual([task["id"] for task in self.client.get("/api/tasks").json()["items"]], ids[::-1])
+
+        path = "/api/tasks/" + ids[2]
+        status_path = path + "/status"
+        self.assertEqual(self.client.patch(status_path, json={"completed": "true"}).status_code, 422)
+        completed = self.client.patch(status_path, json={"completed": True}).raise_for_status().json()
+        self.assertIsNotNone(completed["completed_at"])
+        retry = self.client.patch(status_path, json={"completed": True}).raise_for_status().json()
+        self.assertEqual(retry, completed)
+        self.assertEqual(self.client.get("/api/tasks").json()["items"][-1]["id"], ids[2])
+
+        edited = self.client.put(path, json={
+            "title": "复核备份", "notes": "仅限本站的待办备注", "due_on": None,
+        }).raise_for_status().json()
+        self.assertEqual(edited["completed_at"], completed["completed_at"])
+        self.assertEqual(edited["created_at"], completed["created_at"])
+        self.assertIsNone(edited["due_on"])
+        reopened = self.client.patch(status_path, json={"completed": False}).raise_for_status().json()
+        self.assertIsNone(reopened["completed_at"])
+
+        self.configure()
+        self.client.put("/api/privacy", json={"share_memory": True}).raise_for_status()
+        self.turn(self.conversation(), text="帮我复核备份的待办事项")
+        model_request = self.requests[-1][1]["messages"]
+        self.assertNotIn("仅限本站的待办备注", str(model_request))
+        self.assertEqual(self.client.delete(path).status_code, 204)
+        self.assertEqual(self.client.patch(status_path, json={"completed": True}).status_code, 404)
+        audit = self.client.get("/api/status").json()["audit"]
+        self.assertEqual(audit[0]["event"], "task.deleted")
+        self.assertNotIn("仅限本站的待办备注", str(audit))
+
     def test_full_turn_persists_after_restart_and_model_switch(self):
         first = self.configure()
         second = self.configure(name="第二供应商", model="other", stream=False)

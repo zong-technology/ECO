@@ -1,5 +1,5 @@
 const $ = (query) => document.querySelector(query);
-const views = {chat:"对话", memory:"记忆中心", models:"模型中心", personality:"个性设置", system:"系统设置", extensions:"扩展中心"};
+const views = {chat:"对话", tasks:"待办事项", memory:"记忆中心", models:"模型中心", personality:"个性设置", system:"系统设置", extensions:"扩展中心"};
 const kinds = {episode:"情景", fact:"事实", preference:"偏好", task:"任务", system:"系统"};
 const state = {view:"chat", providers:[], items:[], offset:0};
 const scroll = $("#chat-scroll");
@@ -74,6 +74,8 @@ async function show(view) {
     else item.removeAttribute("aria-current");
   }
   $("#view-title").textContent = views[view];
+  $(".model-picker").hidden = view === "tasks";
+  if (view === "tasks") await loadTasks();
   if (view === "memory") await loadMemories();
   if (view === "models") await loadModels(true);
   if (view === "personality") await loadPersonality();
@@ -426,6 +428,75 @@ memoryForm.onsubmit = async (event) => {
   });
 };
 
+const taskDialog = $("#task-dialog");
+const taskForm = $("#task-form");
+
+function openTask(task = {}) {
+  taskForm.reset();
+  fillForm(taskForm, task);
+  taskDialog.dataset.id = task.id || "";
+  $("#task-dialog-title").textContent = task.id ? "编辑待办" : "新建待办";
+  showFormError(taskForm, "");
+  taskDialog.showModal();
+}
+
+let taskListVersion = 0;
+async function loadTasks() {
+  const version = ++taskListVersion;
+  const {items} = await api("tasks");
+  if (version !== taskListVersion) return;
+  const pending = [];
+  const completed = [];
+  for (const task of items) {
+    const isComplete = Boolean(task.completed_at);
+    const date = task.due_on ? "截止日期 " + task.due_on : "";
+    const actions = [
+      button("编辑", () => openTask(task)),
+      button(isComplete ? "重开" : "标为完成", async () => {
+        await api("tasks/" + task.id + "/status", "PATCH", {completed:!isComplete});
+        await loadTasks();
+        notice(isComplete ? "待办已重开。" : "待办已完成。");
+      }),
+      button("删除", async () => {
+        if (!window.confirm("永久删除这条待办？")) return;
+        await api("tasks/" + task.id, "DELETE");
+        await loadTasks();
+        notice("待办已删除。");
+      }),
+    ];
+    const group = isComplete ? completed : pending;
+    group.push(card(task.title, [date, task.notes].filter(Boolean).join("\n"), actions));
+  }
+  records("#open-tasks", pending, "没有待完成的事项。");
+  records("#completed-tasks", completed, "没有已完成的事项。");
+}
+
+$("#add-task").onclick = () => openTask();
+taskDialog.oncancel = (event) => {
+  if (taskForm.inert) event.preventDefault();
+};
+taskForm.onsubmit = async (event) => {
+  event.preventDefault();
+  if (taskForm.inert) return;
+  const id = taskDialog.dataset.id;
+  const data = readForm(taskForm);
+  data.due_on ||= null;
+  taskForm.inert = true;
+  try {
+    await api(id ? "tasks/" + id : "tasks", id ? "PUT" : "POST", data);
+  } catch (error) {
+    showFormError(taskForm, error.message);
+    return;
+  } finally {
+    taskForm.inert = false;
+  }
+  taskDialog.close();
+  await run(async () => {
+    await loadTasks();
+    notice("待办已保存。");
+  });
+};
+
 async function loadPersonality() {
   const form = $("#personality");
   form.inert = true;
@@ -459,6 +530,8 @@ async function loadSystem() {
     "model.probe.ok":"模型连接成功", "model.saved":"保存模型", "model.default_changed":"切换默认模型",
     "personality.saved":"保存个性", "privacy.saved":"保存隐私", "memory.saved":"保存记忆",
     "memory.updated":"更新记忆", "memory.deleted":"删除记忆",
+    "task.created":"新增待办", "task.updated":"更新待办", "task.completed":"完成待办",
+    "task.reopened":"重开待办", "task.deleted":"删除待办",
   };
   records("#audit", status.audit.map((item) =>
     element("li", new Date(item.created_at).toLocaleString() + " · " + (names[item.event] || item.event))), "还没有操作记录。");
