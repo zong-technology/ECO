@@ -39,6 +39,7 @@ Alpha 支持在 Windows 和 Cloud 以独立 Python 进程运行。运行时、�
 | Model Gateway | `eco/models.py` 解析 OpenAI-compatible SSE 或 JSON，规范化错误和 Token 用量 |
 | Memory Engine、Context Manager | `eco/memory.py` 负责候选识别、去重、显式冲突处理及关键词排序。`eco/context.py` 选择相关记忆、近期对话并应用预算 |
 | 数据与安全 | `eco/store.py` 使用 SQLite 保存会话、记忆、配置、用量和审计。`eco/security.py` 保护供应商凭证和本机请求边界 |
+| 本机语音输入 | `eco/web/dictation.js` 管理浏览器设备端语音包、单次识别和取消。最终结果写入当前草稿。语音与朗读互相停止，音频留在设备上 |
 | 本机朗读 | `eco/web/speech.js` 通过浏览器 Web Speech API 播放已完成的文字回复。只选用浏览器标为本地的音源，按段播放，用户操作和页面退出可停止 |
 | 本地待办 | `eco/store.py` 持久化用户手动维护的待办、截止日期及完成时间。`eco/api.py` 通过同源待办 API 提供增删改查及状态更新。写入与无内容的审计事件同事务提交 |
 | Task Engine、Integration Gateway | `eco/integrations.py` 定义无传输依赖的任务和 DeskBox 草案类型及扩展状态 |

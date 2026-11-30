@@ -1,3 +1,4 @@
+import {createDictation} from "./dictation.js";
 import {createReadAloud} from "./speech.js";
 
 const $ = (query) => document.querySelector(query);
@@ -6,6 +7,17 @@ const kinds = {episode:"情景", fact:"事实", preference:"偏好", task:"任�
 const state = {view:"chat", providers:[], items:[], offset:0};
 const scroll = $("#chat-scroll");
 const reading = createReadAloud($("#reading-controls"), (message) => notice(message, true));
+const dictation = createDictation($("#dictation-controls"), $("#toggle-dictation"), {
+  beforeStart: reading.stop,
+  appendText: (text) => {
+    const input = $("#chat-input");
+    const separator = input.value && !/\s$/u.test(input.value) ? " " : "";
+    const draft = input.value + separator + text;
+    if (draft.length > input.maxLength) return false;
+    input.value = draft;
+    return true;
+  },
+});
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -68,7 +80,10 @@ $("#theme").onclick = () => {
 };
 
 async function show(view) {
-  if (view !== "chat") reading.stop();
+  if (view !== "chat") {
+    dictation.close();
+    reading.stop();
+  }
   state.view = view;
   notice();
   for (const key of Object.keys(views)) {
@@ -204,6 +219,7 @@ function bubble(message) {
     if (reading.supported && message.role === "assistant" && message.status === "complete") {
       head.append(button("朗读", () => {
         notice();
+        dictation.close();
         reading.play(message.content);
       }));
     }
@@ -239,7 +255,10 @@ async function refreshChat(id = state.current) {
 }
 async function openConversation(id) {
   if (state.turn) { notice("请先停止或等待当前回答。"); return; }
-  if (id !== state.current) reading.stop();
+  if (id !== state.current) {
+    dictation.close();
+    reading.stop();
+  }
   await show("chat");
   state.current = id;
   localStorage.setItem("eco-conversation", id);
@@ -286,6 +305,7 @@ async function send(data) {
     notice("请先在模型中心授权模型请求。", true);
     return;
   }
+  dictation.close();
   const turn = new AbortController();
   state.turn = turn;
   composerState();
@@ -556,7 +576,10 @@ async function loadExtensions() {
   const localReading = card("本机朗读", reading.supported
     ? "已完成的回复可使用设备提供的本地中文或英语语音朗读。"
     : "当前浏览器不支持本机朗读。");
-  records("#extension-list", [localReading,
+  const localDictation = card("本机语音输入", dictation.supported
+    ? "可选择普通话或英语进行设备端识别，结果留在草稿中。"
+    : "当前浏览器未提供设备端语音识别，可以继续用文字输入。");
+  records("#extension-list", [localReading, localDictation,
     ...status.extensions.map((item) => card(item.title, item.status + " · " + item.description)),
   ], "没有扩展。");
 }

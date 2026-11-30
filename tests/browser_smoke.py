@@ -204,16 +204,8 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     assert not errors, errors
 
 
-def test_local_reading(browser, origin, store, artifacts):
-    conversation = store.create_conversation()
-    store.append_message(conversation["id"], "user", "测试本机朗读")
-    long_reply = "这是供本机朗读验证的中文文字。" * 32
-    store.append_message(conversation["id"], "assistant", long_reply)
-    store.append_message(conversation["id"], "assistant", "A short English reply.")
-    store.append_message(conversation["id"], "assistant", "已停止的回复", "stopped")
-    page = browser.new_page(viewport={"width": 1280, "height": 900})
-    # Chromium in CI does not require any installed OS voice. Exercise the browser adapter explicitly.
-    page.add_init_script("""
+# The browser tests exercise the adapters independently of any installed voices or microphones.
+SYNTHETIC_READING = """
         window.readingTest = {
           voices: [
             {name: "Cloud Chinese", lang: "zh-CN", localService: false, default: true},
@@ -230,7 +222,45 @@ def test_local_reading(browser, origin, store, artifacts):
         Object.defineProperty(window, "SpeechSynthesisUtterance", {value: class {
           constructor(text) { this.text = text; }
         }});
-    """)
+"""
+
+SYNTHETIC_DICTATION = """
+        window.dictationTest = {
+          availability: {"zh-CN": "downloadable", "en-US": "available"},
+          checks: [], installs: [], sessions: [], allowInstall: false, allowLocal: true,
+        };
+        Object.defineProperty(window, "SpeechRecognition", {value: class {
+          get processLocally() { return this.local; }
+          set processLocally(value) { this.local = value && dictationTest.allowLocal; }
+          static async available(options) {
+            dictationTest.checks.push(options);
+            return dictationTest.availability[options.langs[0]];
+          }
+          static async install(options) {
+            dictationTest.installs.push(options);
+            if (!dictationTest.allowInstall) return false;
+            dictationTest.availability[options.langs[0]] = "available";
+            return true;
+          }
+          start() { dictationTest.sessions.push(this); this.onstart(); }
+          stop() { this.stopped = true; }
+          abort() { this.aborted = true; }
+          emit(text, isFinal = true) {
+            this.onresult({resultIndex: 0, results: [Object.assign([{transcript: text}], {isFinal})]});
+          }
+        }});
+"""
+
+
+def test_local_reading(browser, origin, store, artifacts):
+    conversation = store.create_conversation()
+    store.append_message(conversation["id"], "user", "测试本机朗读")
+    long_reply = "这是供本机朗读验证的中文文字。" * 32
+    store.append_message(conversation["id"], "assistant", long_reply)
+    store.append_message(conversation["id"], "assistant", "A short English reply.")
+    store.append_message(conversation["id"], "assistant", "已停止的回复", "stopped")
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page.add_init_script(SYNTHETIC_READING)
     page.goto(origin, wait_until="networkidle")
     reading = page.get_by_role("button", name="朗读", exact=True)
     expect(reading).to_have_count(2)
@@ -290,6 +320,120 @@ def test_local_reading(browser, origin, store, artifacts):
     unsupported.close()
 
 
+def test_local_dictation(browser, origin, store, artifacts):
+    conversation = store.create_conversation()
+    store.append_message(conversation["id"], "user", "测试本机语音输入")
+    store.append_message(conversation["id"], "assistant", "可以先写一句草稿，再发送。")
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page.add_init_script(SYNTHETIC_READING)
+    page.add_init_script(SYNTHETIC_DICTATION)
+    sent = []
+    page.on("request", lambda request: sent.append(request.url) if request.method == "POST" and request.url.endswith("/chat") else None)
+    page.goto(origin, wait_until="networkidle")
+    expect(page.locator(".message.assistant")).to_contain_text("再发送")
+    toggle = page.get_by_role("button", name="语音输入", exact=True)
+    panel = page.locator("#dictation-controls")
+    status = panel.get_by_role("status")
+    start = panel.get_by_role("button", name="开始输入", exact=True)
+    download = panel.get_by_role("button", name="下载语音包", exact=True)
+    draft = page.locator("#chat-input")
+    read = page.get_by_role("button", name="朗读", exact=True)
+    expect(panel).to_be_hidden()
+    assert page.evaluate("dictationTest.checks.length") == 0
+    toggle.click()
+    expect(download).to_be_visible()
+    assert page.evaluate("dictationTest.installs.length + dictationTest.sessions.length") == 0
+    page.get_by_role("button", name="关闭语音输入", exact=True).click()
+    expect(panel).to_be_hidden()
+    toggle.click()
+    download.click()
+    expect(status).to_contain_text("下载失败")
+    page.evaluate("dictationTest.allowInstall = true")
+    download.click()
+    expect(start).to_be_visible()
+    assert page.evaluate("dictationTest.installs") == [{"langs": ["zh-CN"], "processLocally": True}] * 2
+    assert page.evaluate("dictationTest.sessions.length") == 0
+
+    page.get_by_label("识别语言").select_option("en-US")
+    expect(start).to_be_visible()
+    draft.fill("已有草稿")
+    read.click()
+    expect(panel).to_be_hidden()
+    expect(page.locator("#reading-controls")).to_be_visible()
+    toggle.click()
+    start.click()
+    expect(status).to_contain_text("正在本机识别")
+    expect(page.locator("#reading-controls")).to_be_hidden()
+    assert page.evaluate("readingTest.stops") == 1
+    assert page.evaluate("(({lang, processLocally}) => ({lang, processLocally}))(dictationTest.sessions.at(-1))") == {
+        "lang": "en-US", "processLocally": True,
+    }
+    page.evaluate('dictationTest.sessions.at(-1).emit("interim example", false)')
+    expect(draft).to_have_value("已有草稿")
+    panel.get_by_role("button", name="停止输入", exact=True).click()
+    assert page.evaluate("dictationTest.sessions.at(-1).stopped")
+    page.evaluate("""
+        () => {
+          const session = dictationTest.sessions.at(-1);
+          session.emit("A draft from my microphone.");
+          session.onend();
+        }
+    """)
+    expect(draft).to_have_value("已有草稿 A draft from my microphone.")
+    expect(status).to_contain_text("已填入草稿")
+    page.screenshot(path=artifacts / "eco-alpha-dictation.png")
+
+    start.click()
+    page.evaluate('dictationTest.sessions.at(-1).onerror({error: "not-allowed"})')
+    expect(status).to_contain_text("没有授权")
+    start.click()
+    read.click()
+    expect(panel).to_be_hidden()
+    assert page.evaluate("dictationTest.sessions.at(-1).aborted")
+    page.evaluate('dictationTest.sessions.at(-1).emit("late result")')
+    expect(draft).to_have_value("已有草稿 A draft from my microphone.")
+
+    toggle.click()
+    start.click()
+    page.locator("#navigation [data-view=tasks]").click()
+    assert page.evaluate("dictationTest.sessions.at(-1).aborted")
+    page.locator("#navigation [data-view=chat]").click()
+    toggle.click()
+    start.click()
+    page.evaluate("""
+        () => {
+          Object.defineProperty(document, "hidden", {value: true, configurable: true});
+          document.dispatchEvent(new Event("visibilitychange"));
+          delete document.hidden;
+        }
+    """)
+    expect(panel).to_be_hidden()
+    assert page.evaluate("dictationTest.sessions.at(-1).aborted")
+    # When the browser refuses the local setting, the app must never start recognition.
+    toggle.click()
+    page.evaluate("dictationTest.allowLocal = false")
+    previous_starts = page.evaluate("dictationTest.sessions.length")
+    start.click()
+    expect(status).to_contain_text("无法启用本机识别")
+    assert page.evaluate("dictationTest.sessions.length") == previous_starts
+    assert page.evaluate("dictationTest.checks.every(options => options.processLocally)")
+    assert not sent, sent
+    page.close()
+
+    unsupported = browser.new_page()
+    unsupported.add_init_script("""
+        for (const name of ["SpeechRecognition", "webkitSpeechRecognition"]) {
+          Object.defineProperty(window, name, {value: class LegacyRecognition {}});
+        }
+    """)
+    unsupported.goto(origin, wait_until="networkidle")
+    expect(unsupported.locator("#toggle-dictation")).to_be_hidden()
+    expect(unsupported.locator("#chat-input")).to_be_visible()
+    unsupported.locator("#navigation [data-view=extensions]").click()
+    expect(unsupported.locator("#extension-list")).to_contain_text("未提供设备端语音识别")
+    unsupported.close()
+
+
 def main():
     artifacts = Path(os.environ.get("ECO_SCREENSHOTS", "artifacts"))
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -301,8 +445,9 @@ def main():
             chromium = browser.chromium.launch(executable_path=use_chromium)
             test_browser(chromium, origin, provider_url, cancelled, artifacts)
             test_local_reading(chromium, origin, app.state.core.store, artifacts)
+            test_local_dictation(chromium, origin, app.state.core.store, artifacts)
             chromium.close()
-    print("Browser smoke passed (synthetic loopback provider and browser voices).")
+    print("Browser smoke passed (synthetic loopback provider and speech events).")
 
 
 if __name__ == "__main__":
