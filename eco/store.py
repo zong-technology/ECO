@@ -212,8 +212,22 @@ class Store:
     def delete_task(self, task_id):
         self._write_task("DELETE FROM tasks WHERE id=:id RETURNING id", {"id": task_id}, "task.deleted")
 
+    def reminder_settings(self):
+        settings = self.setting("task_reminder_settings")
+        if settings is None:
+            settings = {
+                "enabled": self.setting("task_reminders_enabled", True),
+                "quiet_enabled": False,
+                "quiet_start": "22:00:00",
+                "quiet_end": "07:00:00",
+            }
+        return settings
+
+    def save_reminder_settings(self, settings):
+        self.set_setting("task_reminder_settings", settings)
+
     def reminders_enabled(self):
-        return self.setting("task_reminders_enabled", True)
+        return self.reminder_settings()["enabled"]
 
     def due_reminders(self):
         if not self.reminders_enabled():

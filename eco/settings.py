@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time as datetime_time, timezone
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
@@ -31,7 +31,10 @@ class TaskStatus(Input):
 
 
 class ReminderSettings(Input):
-    enabled: StrictBool
+    enabled: StrictBool = True
+    quiet_enabled: StrictBool = False
+    quiet_start: datetime_time = datetime_time(22, 0)
+    quiet_end: datetime_time = datetime_time(7, 0)
 
 
 class Provider(Input):

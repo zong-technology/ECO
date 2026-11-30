@@ -234,13 +234,18 @@ def create_app(directory=None, transport=None):
 
     @app.get("/api/tasks/reminders")
     async def reminders():
-        return {"enabled": store.reminders_enabled(), "items": store.due_reminders()}
+        return {**store.reminder_settings(), "items": store.due_reminders()}
 
     @app.put("/api/tasks/reminders")
     async def set_reminders(payload: ReminderSettings):
-        store.set_setting("task_reminders_enabled", payload.enabled)
-        store.audit("task.reminders_enabled" if payload.enabled else "task.reminders_paused")
-        return {"enabled": payload.enabled}
+        previous = store.reminder_settings()
+        updated = {**previous, **payload.model_dump(mode="json", exclude_unset=True)}
+        store.save_reminder_settings(updated)
+        if previous["enabled"] != updated["enabled"]:
+            store.audit("task.reminders_enabled" if updated["enabled"] else "task.reminders_paused")
+        if any(previous[key] != updated[key] for key in ("quiet_enabled", "quiet_start", "quiet_end")):
+            store.audit("task.quiet_hours_updated")
+        return updated
 
     @app.post("/api/tasks/{task_id}/reminder/ack", status_code=204)
     async def acknowledge_reminder(task_id: str):

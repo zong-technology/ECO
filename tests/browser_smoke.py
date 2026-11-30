@@ -72,7 +72,7 @@ def mock_provider():
 
 
 def test_browser(browser, origin, provider_url, cancelled, artifacts):
-    page = browser.new_page(viewport={"width": 1400, "height": 920})
+    page = browser.new_page(viewport={"width": 1400, "height": 920}, timezone_id="UTC")
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("dialog", lambda dialog: dialog.accept())
@@ -98,6 +98,28 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     reminder_toggle.uncheck()
     expect(reminder_panel).to_be_hidden()
     reminder_toggle.check()
+    expect(reminder_panel).to_contain_text("整理阅读笔记")
+    quiet_form = page.locator("#quiet-hours")
+    page.evaluate("""() => {
+      const NativeDate = window.Date;
+      const fixed = NativeDate.parse("2026-11-30T23:30:00Z");
+      window.Date = class extends NativeDate {
+        constructor(...args) { super(...(args.length ? args : [fixed])); }
+        static now() { return fixed; }
+      };
+    }""")
+    quiet_form.get_by_label("启用免打扰").check()
+    quiet_form.get_by_label("开始时间").fill("22:00")
+    quiet_form.get_by_label("结束时间").fill("07:00")
+    quiet_form.get_by_role("button", name="保存免打扰设置").click()
+    expect(reminder_panel).to_contain_text("免打扰中")
+    expect(reminder_panel).not_to_contain_text("整理阅读笔记")
+    quiet_form.get_by_label("开始时间").fill("07:00")
+    quiet_form.get_by_label("结束时间").fill("07:00")
+    quiet_form.get_by_role("button", name="保存免打扰设置").click()
+    expect(reminder_panel).to_contain_text("免打扰中")
+    quiet_form.get_by_label("启用免打扰").uncheck()
+    quiet_form.get_by_role("button", name="保存免打扰设置").click()
     expect(reminder_panel).to_contain_text("整理阅读笔记")
     reminder_panel.get_by_role("button", name="已查看").click()
     expect(reminder_panel).to_be_hidden()

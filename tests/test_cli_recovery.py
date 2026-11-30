@@ -115,6 +115,10 @@ class CLIRecoveryTests(unittest.TestCase):
                     reminder_id = client.post("/tasks", json={
                         "title": "跨重启提醒", "remind_at": "2001-01-01T09:00:00Z",
                     }).raise_for_status().json()["id"]
+                    client.put("/tasks/reminders", json={
+                        "enabled": True, "quiet_enabled": True,
+                        "quiet_start": "22:00", "quiet_end": "07:00",
+                    }).raise_for_status()
                     task = client.patch(f"/tasks/{task_id}/status", json={
                         "completed": True,
                     }).raise_for_status().json()
@@ -131,6 +135,9 @@ class CLIRecoveryTests(unittest.TestCase):
                     self.assertEqual(next(item for item in tasks if item["id"] == task_id), task)
                     reminders = client.get("/tasks/reminders").raise_for_status().json()["items"]
                     self.assertEqual([item["id"] for item in reminders], [reminder_id])
+                    quiet_hours = client.get("/tasks/reminders").raise_for_status().json()
+                    self.assertEqual((quiet_hours["quiet_enabled"], quiet_hours["quiet_start"],
+                                      quiet_hours["quiet_end"]), (True, "22:00:00", "07:00:00"))
                     client.post(f"/tasks/{reminder_id}/reminder/ack").raise_for_status()
 
                 backup = Path(temporary) / "backup"
@@ -150,7 +157,9 @@ class CLIRecoveryTests(unittest.TestCase):
                     self.assertEqual(next(item for item in restored_tasks if item["id"] == task_id), task)
                     restored_reminder = next(item for item in restored_tasks if item["id"] == reminder_id)
                     self.assertIsNotNone(restored_reminder["reminded_at"])
-                    self.assertEqual(client.get("/tasks/reminders").raise_for_status().json()["items"], [])
+                    restored_settings = client.get("/tasks/reminders").raise_for_status().json()
+                    self.assertEqual(restored_settings["items"], [])
+                    self.assertTrue(restored_settings["quiet_enabled"])
                     self.assertEqual(client.get("/personality").raise_for_status().json()["name"], "备份测试")
                     providers = client.get("/providers").raise_for_status()
                     self.assertEqual(providers.json()["default_id"], provider_id)

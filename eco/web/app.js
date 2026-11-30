@@ -4,7 +4,7 @@ import {createReadAloud} from "./speech.js";
 const $ = (query) => document.querySelector(query);
 const views = {chat:"对话", tasks:"待办事项", memory:"记忆中心", models:"模型中心", personality:"个性设置", system:"系统设置", extensions:"扩展中心"};
 const kinds = {episode:"情景", fact:"事实", preference:"偏好", task:"任务", system:"系统"};
-const state = {view:"chat", providers:[], items:[], offset:0};
+const state = {view:"chat", providers:[], items:[], offset:0, reminderSettings:null};
 const scroll = $("#chat-scroll");
 const reading = createReadAloud($("#reading-controls"), (message) => notice(message, true));
 const dictation = createDictation($("#dictation-controls"), $("#toggle-dictation"), {
@@ -510,12 +510,23 @@ async function loadTasks() {
 }
 
 async function loadDueReminders() {
+  const settings = await api("tasks/reminders");
   const control = $("#task-reminders-enabled");
-  const {enabled, items} = await api("tasks/reminders");
-  if (document.activeElement !== control) control.checked = enabled;
+  const quietForm = $("#quiet-hours");
+  state.reminderSettings = {
+    enabled:settings.enabled, quiet_enabled:settings.quiet_enabled,
+    quiet_start:settings.quiet_start.slice(0, 5), quiet_end:settings.quiet_end.slice(0, 5),
+  };
+  if (document.activeElement !== control) control.checked = settings.enabled;
+  if (!quietForm.contains(document.activeElement)) fillForm(quietForm, state.reminderSettings);
+  const quiet = quietHoursActive(state.reminderSettings);
   const panel = $("#task-reminder-panel");
-  panel.hidden = !enabled || !items.length;
-  records("#due-reminders", items.map((task) => card(
+  panel.hidden = !settings.enabled || !settings.items.length;
+  if (quiet && settings.items.length) {
+    records("#due-reminders", [element("p", `免打扰中，${settings.items.length} 条提醒会在时段结束后显示。`)]);
+    return;
+  }
+  records("#due-reminders", settings.items.map((task) => card(
     task.title,
     task.remind_at ? new Date(task.remind_at).toLocaleString() : "",
     [button("已查看", async () => {
@@ -525,11 +536,41 @@ async function loadDueReminders() {
   )), "");
 }
 
-$("#task-reminders-enabled").onchange = (event) => run(async () => {
-  await api("tasks/reminders", "PUT", {enabled:event.target.checked});
+function quietHoursActive(settings) {
+  if (!settings.quiet_enabled) return false;
+  const minutes = (value) => Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5));
+  const start = minutes(settings.quiet_start);
+  const end = minutes(settings.quiet_end);
+  const now = new Date();
+  const current = now.getHours() * 60 + now.getMinutes();
+  if (start === end) return true;
+  return start < end ? current >= start && current < end : current >= start || current < end;
+}
+
+async function saveReminderSettings(changes, message) {
+  const saved = await api("tasks/reminders", "PUT", {...state.reminderSettings, ...changes});
+  state.reminderSettings = {
+    enabled:saved.enabled, quiet_enabled:saved.quiet_enabled,
+    quiet_start:saved.quiet_start.slice(0, 5), quiet_end:saved.quiet_end.slice(0, 5),
+  };
   await loadDueReminders();
-  notice(event.target.checked ? "本机提醒已开启。" : "本机提醒已暂停。");
+  notice(message);
+}
+
+$("#task-reminders-enabled").onchange = (event) => run(async () => {
+  try {
+    await saveReminderSettings({enabled:event.target.checked},
+      event.target.checked ? "本机提醒已开启。" : "本机提醒已暂停。");
+  } catch (error) {
+    event.target.checked = state.reminderSettings.enabled;
+    throw error;
+  }
 });
+$("#quiet-hours").onsubmit = (event) => {
+  event.preventDefault();
+  const settings = readForm(event.target);
+  run(() => saveReminderSettings(settings, "免打扰设置已保存。"));
+};
 window.setInterval(() => {
   if (!document.hidden) loadDueReminders().catch(() => {});
 }, 30000);
@@ -601,7 +642,7 @@ async function loadSystem() {
     "task.created":"新增待办", "task.updated":"更新待办", "task.completed":"完成待办",
     "task.reopened":"重开待办", "task.deleted":"删除待办",
     "task.reminders_enabled":"开启本机提醒", "task.reminders_paused":"暂停本机提醒",
-    "task.reminder_acknowledged":"确认待办提醒",
+    "task.reminder_acknowledged":"确认待办提醒", "task.quiet_hours_updated":"更新免打扰时段",
   };
   records("#audit", status.audit.map((item) =>
     element("li", new Date(item.created_at).toLocaleString() + " · " + (names[item.event] || item.event))), "还没有操作记录。");

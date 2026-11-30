@@ -37,7 +37,7 @@
       </div>
     </header>
     <p class="notice" id="notice" role="status" hidden></p>
-    <section id="task-reminder-panel" class="panel" aria-label="到期提醒" hidden>
+    <section id="task-reminder-panel" class="panel" aria-label="到期提醒" aria-live="polite" hidden>
       <h2>到期提醒</h2>
       <div id="due-reminders" class="record-list"></div>
     </section>
@@ -91,6 +91,14 @@
       <button id="add-task" class="primary">＋ 新建待办</button>
       <label class="check"><input id="task-reminders-enabled" type="checkbox">启用本机待办提醒</label>
       <p class="muted">提醒只会在 ECO 页面打开时显示，不会在后台运行。</p>
+      <form id="quiet-hours" class="panel form-grid">
+        <h3 class="wide">免打扰时段</h3>
+        <label class="check wide"><input name="quiet_enabled" type="checkbox">启用免打扰</label>
+        <label>开始时间<input name="quiet_start" type="time" required></label>
+        <label>结束时间<input name="quiet_end" type="time" required></label>
+        <small class="wide">按设备本地时间设置。跨午夜时段会自动识别；开始和结束时间相同时表示全天免打扰。</small>
+        <button class="primary wide" type="submit">保存免打扰设置</button>
+      </form>
       <h2>待完成</h2>
       <div id="open-tasks" class="record-list"></div>
       <h2>已完成</h2>
