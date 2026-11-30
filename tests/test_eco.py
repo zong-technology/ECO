@@ -145,7 +145,7 @@ class AppTests(unittest.TestCase):
     def test_existing_task_database_receives_reminder_columns(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "eco.sqlite3"
-            with sqlite3.connect(database) as connection:
+            with closing(sqlite3.connect(database)) as connection:
                 connection.execute("""CREATE TABLE tasks (
                     id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL,
                     due_on TEXT, completed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
