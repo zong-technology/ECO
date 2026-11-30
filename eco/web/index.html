@@ -56,6 +56,10 @@
         <div id="chat-feedback" class="chat-feedback" aria-live="polite"></div>
       </div>
       <div class="compose-area">
+        <div id="reading-controls" class="reading-controls" hidden>
+          <span role="status"></span>
+          <button class="quiet" type="button">停止朗读</button>
+        </div>
         <form id="composer" class="composer">
           <label class="sr-only" for="chat-input">消息</label>
           <textarea id="chat-input" rows="2" maxlength="16000" required placeholder="给 ECO 发消息…"></textarea>
@@ -106,7 +110,7 @@
         <label>日常聊天模式<textarea name="daily" maxlength="250"></textarea></label>
         <label>用户偏好<textarea name="preferences" maxlength="400"></textarea></label>
         <label>行为边界<textarea name="boundaries" maxlength="400"></textarea></label>
-        <label class="wide">未来语音偏好<input name="voice" maxlength="120"><small>仅保存偏好，语音尚未接入。</small></label>
+        <label class="wide">未来语音偏好<input name="voice" maxlength="120"><small>为实时语音保留。本机朗读使用设备提供的语音。</small></label>
         <div class="wide"><button class="primary">保存个性</button></div>
       </form>
     </section>

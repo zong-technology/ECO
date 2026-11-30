@@ -1,8 +1,11 @@
+import {createReadAloud} from "./speech.js";
+
 const $ = (query) => document.querySelector(query);
 const views = {chat:"对话", tasks:"待办事项", memory:"记忆中心", models:"模型中心", personality:"个性设置", system:"系统设置", extensions:"扩展中心"};
 const kinds = {episode:"情景", fact:"事实", preference:"偏好", task:"任务", system:"系统"};
 const state = {view:"chat", providers:[], items:[], offset:0};
 const scroll = $("#chat-scroll");
+const reading = createReadAloud($("#reading-controls"), (message) => notice(message, true));
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -65,6 +68,7 @@ $("#theme").onclick = () => {
 };
 
 async function show(view) {
+  if (view !== "chat") reading.stop();
   state.view = view;
   notice();
   for (const key of Object.keys(views)) {
@@ -197,6 +201,12 @@ function bubble(message) {
       await navigator.clipboard.writeText(body.textContent);
       notice("已复制消息。");
     }));
+    if (reading.supported && message.role === "assistant" && message.status === "complete") {
+      head.append(button("朗读", () => {
+        notice();
+        reading.play(message.content);
+      }));
+    }
     node.append(head, body);
   } else {
     node.append(head);
@@ -229,6 +239,7 @@ async function refreshChat(id = state.current) {
 }
 async function openConversation(id) {
   if (state.turn) { notice("请先停止或等待当前回答。"); return; }
+  if (id !== state.current) reading.stop();
   await show("chat");
   state.current = id;
   localStorage.setItem("eco-conversation", id);
@@ -542,7 +553,12 @@ $("#privacy").onsubmit = (event) => {
 };
 async function loadExtensions() {
   const status = await api("status");
-  records("#extension-list", status.extensions.map((item) => card(item.title, item.status + " · " + item.description)), "没有扩展。");
+  const localReading = card("本机朗读", reading.supported
+    ? "已完成的回复可使用设备提供的本地中文或英语语音朗读。"
+    : "当前浏览器不支持本机朗读。");
+  records("#extension-list", [localReading,
+    ...status.extensions.map((item) => card(item.title, item.status + " · " + item.description)),
+  ], "没有扩展。");
 }
 
 setTheme();

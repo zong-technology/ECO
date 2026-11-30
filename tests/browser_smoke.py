@@ -204,17 +204,105 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     assert not errors, errors
 
 
+def test_local_reading(browser, origin, store, artifacts):
+    conversation = store.create_conversation()
+    store.append_message(conversation["id"], "user", "测试本机朗读")
+    long_reply = "这是供本机朗读验证的中文文字。" * 32
+    store.append_message(conversation["id"], "assistant", long_reply)
+    store.append_message(conversation["id"], "assistant", "A short English reply.")
+    store.append_message(conversation["id"], "assistant", "已停止的回复", "stopped")
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    # Chromium in CI does not require any installed OS voice. Exercise the browser adapter explicitly.
+    page.add_init_script("""
+        window.readingTest = {
+          voices: [
+            {name: "Cloud Chinese", lang: "zh-CN", localService: false, default: true},
+            {name: "Local Chinese", lang: "zh-CN", localService: true},
+            {name: "Local English", lang: "en-US", localService: true},
+          ],
+          spoken: [], stops: 0,
+        };
+        Object.defineProperty(window, "speechSynthesis", {value: {
+          getVoices: () => readingTest.voices,
+          speak: (utterance) => { readingTest.spoken.push(utterance); utterance.onstart(); },
+          cancel: () => { readingTest.stops += 1; },
+        }});
+        Object.defineProperty(window, "SpeechSynthesisUtterance", {value: class {
+          constructor(text) { this.text = text; }
+        }});
+    """)
+    page.goto(origin, wait_until="networkidle")
+    reading = page.get_by_role("button", name="朗读", exact=True)
+    expect(reading).to_have_count(2)
+    controls = page.locator("#reading-controls")
+    expect(controls).to_be_hidden()
+    assert page.evaluate("readingTest.spoken.length") == 0
+
+    reading.first.click()
+    expect(controls).to_contain_text("正在本机朗读")
+    page.screenshot(path=artifacts / "eco-alpha-read-aloud.png")
+    chunks = page.evaluate("""
+        () => {
+          for (let index = 0; index < readingTest.spoken.length; index++) readingTest.spoken[index].onend();
+          return readingTest.spoken.map(({text, voice}) => ({text, voice: voice.name}));
+        }
+    """)
+    assert len(chunks) > 1
+    assert all(chunk["voice"] == "Local Chinese" and len(chunk["text"]) <= 181 for chunk in chunks)
+    assert "".join(chunk["text"] for chunk in chunks) == long_reply
+    expect(controls).to_be_hidden()
+
+    reading.last.click()
+    assert page.evaluate("readingTest.spoken.at(-1).voice.name") == "Local English"
+    stop = page.get_by_role("button", name="停止朗读")
+    stop.click()
+    expect(controls).to_be_hidden()
+    assert page.evaluate("readingTest.stops") == 1
+
+    reading.first.click()
+    count = page.evaluate("readingTest.spoken.length")
+    page.locator("#navigation [data-view=tasks]").click()
+    expect(controls).to_be_hidden()
+    assert page.evaluate("readingTest.stops") == 2
+    page.evaluate("readingTest.spoken.at(-1).onend()")
+    assert page.evaluate("readingTest.spoken.length") == count
+
+    page.locator("#navigation [data-view=chat]").click()
+    reading.last.click()
+    page.evaluate("readingTest.spoken.at(-1).onerror()")
+    expect(page.locator("#notice")).to_contain_text("本地语音播放失败")
+    expect(controls).to_be_hidden()
+    page.evaluate("readingTest.voices = readingTest.voices.filter(voice => !voice.localService)")
+    count = page.evaluate("readingTest.spoken.length")
+    reading.first.click()
+    expect(page.locator("#notice")).to_contain_text("未提供本地中文语音")
+    expect(controls).to_be_hidden()
+    assert page.evaluate("readingTest.spoken.length") == count
+    page.close()
+
+    unsupported = browser.new_page()
+    unsupported.add_init_script('Object.defineProperty(window, "speechSynthesis", {value: undefined});')
+    unsupported.goto(origin, wait_until="networkidle")
+    expect(unsupported.locator(".message.assistant p").first).to_contain_text("供本机朗读验证")
+    expect(unsupported.get_by_role("button", name="朗读", exact=True)).to_have_count(0)
+    unsupported.locator("#navigation [data-view=extensions]").click()
+    expect(unsupported.locator("#extension-list")).to_contain_text("当前浏览器不支持本机朗读")
+    unsupported.close()
+
+
 def main():
     artifacts = Path(os.environ.get("ECO_SCREENSHOTS", "artifacts"))
     artifacts.mkdir(parents=True, exist_ok=True)
     upstream, cancelled = mock_provider()
-    with tempfile.TemporaryDirectory() as directory, serve(upstream) as provider_url, serve(create_app(directory)) as origin:
-        with sync_playwright() as browser:
+    with tempfile.TemporaryDirectory() as directory, serve(upstream) as provider_url:
+        app = create_app(directory)
+        with serve(app) as origin, sync_playwright() as browser:
             use_chromium = os.environ.get("ECO_CHROMIUM") or shutil.which("chromium")
             chromium = browser.chromium.launch(executable_path=use_chromium)
             test_browser(chromium, origin, provider_url, cancelled, artifacts)
+            test_local_reading(chromium, origin, app.state.core.store, artifacts)
             chromium.close()
-    print("Browser smoke passed (synthetic loopback provider).")
+    print("Browser smoke passed (synthetic loopback provider and browser voices).")
 
 
 if __name__ == "__main__":
