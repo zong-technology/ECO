@@ -77,6 +77,9 @@ class AppTests(unittest.TestCase):
     def test_local_task_lifecycle_order_and_privacy(self):
         self.assertEqual(self.client.post("/api/tasks", json={"title": "   "}).status_code, 422)
         self.assertEqual(self.client.post("/api/tasks", json={"title": "日期", "due_on": "2032-02-30"}).status_code, 422)
+        self.assertEqual(self.client.post("/api/tasks", json={
+            "title": "无时区提醒", "remind_at": "2030-01-01T09:00:00",
+        }).status_code, 422)
         self.assertEqual(self.client.post("/api/tasks", json={"title": "跨站"},
                                           headers={"Origin": "https://other.example"}).status_code, 403)
         titles = ("整理台灯", "记一份清单", "检查备份")
@@ -87,6 +90,28 @@ class AppTests(unittest.TestCase):
             self.assertEqual(response.status_code, 201)
             ids.append(response.json()["id"])
         self.assertEqual([task["id"] for task in self.client.get("/api/tasks").json()["items"]], ids[::-1])
+
+        reminder = self.client.post("/api/tasks", json={
+            "title": "检查提醒", "remind_at": "2000-01-01T09:00:00+08:00",
+        }).raise_for_status().json()
+        self.assertTrue(self.client.get("/api/tasks/reminders").json()["enabled"])
+        self.assertEqual(self.client.get("/api/tasks/reminders").json()["items"][0]["id"], reminder["id"])
+        self.client.put("/api/tasks/reminders", json={"enabled": False}).raise_for_status()
+        self.assertEqual(self.client.get("/api/tasks/reminders").json()["items"], [])
+        self.client.put("/api/tasks/reminders", json={"enabled": True}).raise_for_status()
+        reminder_path = "/api/tasks/" + reminder["id"]
+        self.client.post(reminder_path + "/reminder/ack").raise_for_status()
+        self.assertEqual(self.client.get("/api/tasks/reminders").json()["items"], [])
+        edited_reminder = self.client.put(reminder_path, json={
+            "title": "检查提醒", "remind_at": "2001-01-01T09:00:00Z",
+        }).raise_for_status().json()
+        self.assertIsNone(edited_reminder["reminded_at"])
+        self.assertEqual(self.client.get("/api/tasks/reminders").json()["items"][0]["id"], reminder["id"])
+        self.client.patch(reminder_path + "/status", json={"completed": True}).raise_for_status()
+        self.assertEqual(self.client.get("/api/tasks/reminders").json()["items"], [])
+        self.client.patch(reminder_path + "/status", json={"completed": False}).raise_for_status()
+        self.assertEqual(self.client.get("/api/tasks/reminders").json()["items"][0]["id"], reminder["id"])
+        self.client.post(reminder_path + "/reminder/ack").raise_for_status()
 
         path = "/api/tasks/" + ids[2]
         status_path = path + "/status"
@@ -116,6 +141,20 @@ class AppTests(unittest.TestCase):
         audit = self.client.get("/api/status").json()["audit"]
         self.assertEqual(audit[0]["event"], "task.deleted")
         self.assertNotIn("仅限本站的待办备注", str(audit))
+
+    def test_existing_task_database_receives_reminder_columns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "eco.sqlite3"
+            with sqlite3.connect(database) as connection:
+                connection.execute("""CREATE TABLE tasks (
+                    id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL,
+                    due_on TEXT, completed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                )""")
+            client = TestClient(create_app(directory), base_url="http://127.0.0.1",
+                                headers={"X-ECO-Request": "1"}, client=("127.0.0.1", 40000))
+            columns = {row["name"] for row in client.app.state.core.store.rows("PRAGMA table_info(tasks)")}
+            self.assertTrue({"remind_at", "reminded_at"} <= columns)
+            self.assertEqual(client.get("/api/tasks").status_code, 200)
 
     def test_full_turn_persists_after_restart_and_model_switch(self):
         first = self.configure()

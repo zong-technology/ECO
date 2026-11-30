@@ -16,7 +16,7 @@ from .integrations import extensions
 from .memory import Kind, Memory, MemoryConflict
 from .models import GatewayError
 from .security import browser_allowed, is_loopback
-from .settings import ChatInput, Personality, Privacy, Provider, TaskDetails, TaskStatus
+from .settings import ChatInput, Personality, Privacy, Provider, ReminderSettings, TaskDetails, TaskStatus
 from .store import Store, data_directory
 
 WEB = Path(__file__).with_name("web")
@@ -231,6 +231,20 @@ def create_app(directory=None, transport=None):
     @app.get("/api/tasks")
     async def tasks():
         return {"items": store.tasks()}
+
+    @app.get("/api/tasks/reminders")
+    async def reminders():
+        return {"enabled": store.reminders_enabled(), "items": store.due_reminders()}
+
+    @app.put("/api/tasks/reminders")
+    async def set_reminders(payload: ReminderSettings):
+        store.set_setting("task_reminders_enabled", payload.enabled)
+        store.audit("task.reminders_enabled" if payload.enabled else "task.reminders_paused")
+        return {"enabled": payload.enabled}
+
+    @app.post("/api/tasks/{task_id}/reminder/ack", status_code=204)
+    async def acknowledge_reminder(task_id: str):
+        store.acknowledge_reminder(task_id)
 
     @app.post("/api/tasks", status_code=201)
     async def add_task(payload: TaskDetails):

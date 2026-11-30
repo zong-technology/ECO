@@ -61,6 +61,10 @@ function fillForm(form, data) {
     const field = form.elements.namedItem(key);
     if (!field) continue;
     if (field.type === "checkbox") field.checked = Boolean(value);
+    else if (field.type === "datetime-local" && value) {
+      const date = new Date(value);
+      field.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    }
     else field.value = value ?? "";
   }
 }
@@ -94,7 +98,7 @@ async function show(view) {
   }
   $("#view-title").textContent = views[view];
   $(".model-picker").hidden = view === "tasks";
-  if (view === "tasks") await loadTasks();
+  if (view === "tasks") { await loadTasks(); await loadDueReminders(); }
   if (view === "memory") await loadMemories();
   if (view === "models") await loadModels(true);
   if (view === "personality") await loadPersonality();
@@ -481,26 +485,57 @@ async function loadTasks() {
   for (const task of items) {
     const isComplete = Boolean(task.completed_at);
     const date = task.due_on ? "截止日期 " + task.due_on : "";
+    const reminder = task.remind_at ? "提醒时间 " + new Date(task.remind_at).toLocaleString() : "";
     const actions = [
       button("编辑", () => openTask(task)),
       button(isComplete ? "重开" : "标为完成", async () => {
         await api("tasks/" + task.id + "/status", "PATCH", {completed:!isComplete});
         await loadTasks();
+        await loadDueReminders();
         notice(isComplete ? "待办已重开。" : "待办已完成。");
       }),
       button("删除", async () => {
         if (!window.confirm("永久删除这条待办？")) return;
         await api("tasks/" + task.id, "DELETE");
         await loadTasks();
+        await loadDueReminders();
         notice("待办已删除。");
       }),
     ];
     const group = isComplete ? completed : pending;
-    group.push(card(task.title, [date, task.notes].filter(Boolean).join("\n"), actions));
+    group.push(card(task.title, [date, reminder, task.notes].filter(Boolean).join("\n"), actions));
   }
   records("#open-tasks", pending, "没有待完成的事项。");
   records("#completed-tasks", completed, "没有已完成的事项。");
 }
+
+async function loadDueReminders() {
+  const control = $("#task-reminders-enabled");
+  const {enabled, items} = await api("tasks/reminders");
+  if (document.activeElement !== control) control.checked = enabled;
+  const panel = $("#task-reminder-panel");
+  panel.hidden = !enabled || !items.length;
+  records("#due-reminders", items.map((task) => card(
+    task.title,
+    task.remind_at ? new Date(task.remind_at).toLocaleString() : "",
+    [button("已查看", async () => {
+      await api("tasks/" + task.id + "/reminder/ack", "POST");
+      await loadDueReminders();
+    })],
+  )), "");
+}
+
+$("#task-reminders-enabled").onchange = (event) => run(async () => {
+  await api("tasks/reminders", "PUT", {enabled:event.target.checked});
+  await loadDueReminders();
+  notice(event.target.checked ? "本机提醒已开启。" : "本机提醒已暂停。");
+});
+window.setInterval(() => {
+  if (!document.hidden) loadDueReminders().catch(() => {});
+}, 30000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) loadDueReminders().catch(() => {});
+});
 
 $("#add-task").onclick = () => openTask();
 taskDialog.oncancel = (event) => {
@@ -512,6 +547,7 @@ taskForm.onsubmit = async (event) => {
   const id = taskDialog.dataset.id;
   const data = readForm(taskForm);
   data.due_on ||= null;
+  data.remind_at = data.remind_at ? new Date(data.remind_at).toISOString() : null;
   taskForm.inert = true;
   try {
     await api(id ? "tasks/" + id : "tasks", id ? "PUT" : "POST", data);
@@ -524,6 +560,7 @@ taskForm.onsubmit = async (event) => {
   taskDialog.close();
   await run(async () => {
     await loadTasks();
+    await loadDueReminders();
     notice("待办已保存。");
   });
 };
@@ -563,6 +600,8 @@ async function loadSystem() {
     "memory.updated":"更新记忆", "memory.deleted":"删除记忆",
     "task.created":"新增待办", "task.updated":"更新待办", "task.completed":"完成待办",
     "task.reopened":"重开待办", "task.deleted":"删除待办",
+    "task.reminders_enabled":"开启本机提醒", "task.reminders_paused":"暂停本机提醒",
+    "task.reminder_acknowledged":"确认待办提醒",
   };
   records("#audit", status.audit.map((item) =>
     element("li", new Date(item.created_at).toLocaleString() + " · " + (names[item.event] || item.event))), "还没有操作记录。");

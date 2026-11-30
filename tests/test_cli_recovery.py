@@ -112,6 +112,9 @@ class CLIRecoveryTests(unittest.TestCase):
                     task_id = client.post("/tasks", json={
                         "title": "检查备份", "due_on": "2032-05-01",
                     }).raise_for_status().json()["id"]
+                    reminder_id = client.post("/tasks", json={
+                        "title": "跨重启提醒", "remind_at": "2001-01-01T09:00:00Z",
+                    }).raise_for_status().json()["id"]
                     task = client.patch(f"/tasks/{task_id}/status", json={
                         "completed": True,
                     }).raise_for_status().json()
@@ -121,13 +124,20 @@ class CLIRecoveryTests(unittest.TestCase):
                     events = [json.loads(line) for line in response.raise_for_status().text.splitlines()]
                     self.assertEqual(events[-1]["status"], "complete")
 
+                with launch_eco(original) as client:
+                    self.assertEqual(client.get(messages).raise_for_status().json()["items"][-1]["content"], TEST_REPLY)
+                    self.assertEqual(client.get("/memories").raise_for_status().json()["items"][0]["id"], memory_id)
+                    tasks = client.get("/tasks").raise_for_status().json()["items"]
+                    self.assertEqual(next(item for item in tasks if item["id"] == task_id), task)
+                    reminders = client.get("/tasks/reminders").raise_for_status().json()["items"]
+                    self.assertEqual([item["id"] for item in reminders], [reminder_id])
+                    client.post(f"/tasks/{reminder_id}/reminder/ack").raise_for_status()
+
                 backup = Path(temporary) / "backup"
                 shutil.copytree(original, backup)
 
                 with launch_eco(original) as client:
-                    self.assertEqual(client.get(messages).raise_for_status().json()["items"][-1]["content"], TEST_REPLY)
-                    self.assertEqual(client.get("/memories").raise_for_status().json()["items"][0]["id"], memory_id)
-                    self.assertEqual(client.get("/tasks").raise_for_status().json()["items"], [task])
+                    self.assertEqual(client.get("/tasks/reminders").raise_for_status().json()["items"], [])
                     client.delete(f"/memories/{memory_id}").raise_for_status()
                     client.delete(f"/tasks/{task_id}").raise_for_status()
 
@@ -136,7 +146,11 @@ class CLIRecoveryTests(unittest.TestCase):
                 with launch_eco(restored) as client:
                     self.assertEqual(client.get(messages).raise_for_status().json()["items"][-1]["content"], TEST_REPLY)
                     self.assertEqual(client.get("/memories").raise_for_status().json()["items"][0]["id"], memory_id)
-                    self.assertEqual(client.get("/tasks").raise_for_status().json()["items"], [task])
+                    restored_tasks = client.get("/tasks").raise_for_status().json()["items"]
+                    self.assertEqual(next(item for item in restored_tasks if item["id"] == task_id), task)
+                    restored_reminder = next(item for item in restored_tasks if item["id"] == reminder_id)
+                    self.assertIsNotNone(restored_reminder["reminded_at"])
+                    self.assertEqual(client.get("/tasks/reminders").raise_for_status().json()["items"], [])
                     self.assertEqual(client.get("/personality").raise_for_status().json()["name"], "备份测试")
                     providers = client.get("/providers").raise_for_status()
                     self.assertEqual(providers.json()["default_id"], provider_id)

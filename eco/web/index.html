@@ -37,6 +37,10 @@
       </div>
     </header>
     <p class="notice" id="notice" role="status" hidden></p>
+    <section id="task-reminder-panel" class="panel" aria-label="到期提醒" hidden>
+      <h2>到期提醒</h2>
+      <div id="due-reminders" class="record-list"></div>
+    </section>
 
     <section id="view-chat" class="chat" aria-label="对话">
       <div class="chat-scroll" id="chat-scroll">
@@ -85,6 +89,8 @@
 
     <section id="view-tasks" class="page" hidden aria-label="待办事项">
       <button id="add-task" class="primary">＋ 新建待办</button>
+      <label class="check"><input id="task-reminders-enabled" type="checkbox">启用本机待办提醒</label>
+      <p class="muted">提醒只会在 ECO 页面打开时显示，不会在后台运行。</p>
       <h2>待完成</h2>
       <div id="open-tasks" class="record-list"></div>
       <h2>已完成</h2>
@@ -155,6 +161,7 @@
       <h2 class="wide" id="task-dialog-title">新建待办</h2>
       <label class="wide">标题<input name="title" required maxlength="160" autofocus></label>
       <label>截止日期<input name="due_on" type="date"></label>
+      <label>提醒时间<input name="remind_at" type="datetime-local"><small>按设备本地时间设置</small></label>
       <label class="wide">备注<textarea name="notes" maxlength="2000" rows="4"></textarea></label>
       <p class="form-error wide" role="alert" hidden></p>
       <div class="dialog-actions wide"><button class="quiet" type="button" data-close>取消</button><button type="submit" class="primary">保存待办</button></div>

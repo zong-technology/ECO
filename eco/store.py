@@ -64,9 +64,18 @@ class Store:
                 );
                 CREATE TABLE IF NOT EXISTS tasks (
                     id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL,
-                    due_on TEXT, completed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                    due_on TEXT, completed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    remind_at TEXT, reminded_at TEXT
                 );
             """)
+            task_columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
+            for column in ("remind_at", "reminded_at"):
+                if column not in task_columns:
+                    connection.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS tasks_pending_reminders ON tasks(remind_at) "
+                "WHERE completed_at IS NULL AND reminded_at IS NULL"
+            )
 
     @contextmanager
     def connect(self):
@@ -176,14 +185,16 @@ class Store:
 
     def create_task(self, details):
         return self._write_task(
-            """INSERT INTO tasks(id, title, notes, due_on, created_at, updated_at)
-               VALUES (:id, :title, :notes, :due_on, :timestamp, :timestamp) RETURNING *""",
+            """INSERT INTO tasks(id, title, notes, due_on, created_at, updated_at, remind_at)
+               VALUES (:id, :title, :notes, :due_on, :timestamp, :timestamp, :remind_at) RETURNING *""",
             {**details, "id": uuid4().hex}, "task.created",
         )
 
     def update_task(self, task_id, details):
         return self._write_task(
-            """UPDATE tasks SET title=:title, notes=:notes, due_on=:due_on, updated_at=:timestamp
+            """UPDATE tasks SET title=:title, notes=:notes, due_on=:due_on,
+                   reminded_at=CASE WHEN remind_at IS :remind_at THEN reminded_at ELSE NULL END,
+                   remind_at=:remind_at, updated_at=:timestamp
                WHERE id=:id RETURNING *""",
             {**details, "id": task_id}, "task.updated",
         )
@@ -192,13 +203,44 @@ class Store:
         return self._write_task(
             """UPDATE tasks SET
                    updated_at=CASE WHEN (completed_at IS NOT NULL) = :completed THEN updated_at ELSE :timestamp END,
-                   completed_at=CASE WHEN :completed THEN COALESCE(completed_at, :timestamp) ELSE NULL END
+                   completed_at=CASE WHEN :completed THEN COALESCE(completed_at, :timestamp) ELSE NULL END,
+                   reminded_at=CASE WHEN :completed THEN reminded_at ELSE NULL END
                WHERE id=:id RETURNING *""",
             {"id": task_id, "completed": completed}, "task.completed" if completed else "task.reopened",
         )
 
     def delete_task(self, task_id):
         self._write_task("DELETE FROM tasks WHERE id=:id RETURNING id", {"id": task_id}, "task.deleted")
+
+    def reminders_enabled(self):
+        return self.setting("task_reminders_enabled", True)
+
+    def due_reminders(self):
+        if not self.reminders_enabled():
+            return []
+        return self.rows(
+            """SELECT * FROM tasks WHERE completed_at IS NULL AND reminded_at IS NULL
+               AND remind_at IS NOT NULL AND remind_at<=? ORDER BY remind_at, created_at""",
+            (now(),),
+        )
+
+    def acknowledge_reminder(self, task_id):
+        timestamp = now()
+        with self.connect() as connection:
+            cursor = connection.execute(
+                """UPDATE tasks SET reminded_at=?, updated_at=? WHERE id=?
+                   AND completed_at IS NULL AND reminded_at IS NULL
+                   AND remind_at IS NOT NULL AND remind_at<=?""",
+                (timestamp, timestamp, task_id, timestamp),
+            )
+            if cursor.rowcount:
+                connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)",
+                                   ("task.reminder_acknowledged", timestamp))
+                return True
+            exists = connection.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if exists is None:
+                raise LookupError("待办不存在")
+            return False
 
     def _write_task(self, command, parameters, event):
         timestamp = now()

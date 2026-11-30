@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timezone
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
@@ -14,10 +14,24 @@ class TaskDetails(Input):
     title: str = Field(min_length=1, max_length=160)
     notes: str = Field(default="", max_length=2000)
     due_on: date | None = None
+    remind_at: datetime | None = None
+
+    @field_validator("remind_at")
+    @classmethod
+    def normalize_reminder(cls, value):
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("提醒时间必须包含时区")
+        return value.astimezone(timezone.utc)
 
 
 class TaskStatus(Input):
     completed: StrictBool
+
+
+class ReminderSettings(Input):
+    enabled: StrictBool
 
 
 class Provider(Input):
