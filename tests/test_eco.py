@@ -150,11 +150,11 @@ class AppTests(unittest.TestCase):
                     id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL,
                     due_on TEXT, completed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 )""")
-            client = TestClient(create_app(directory), base_url="http://127.0.0.1",
-                                headers={"X-ECO-Request": "1"}, client=("127.0.0.1", 40000))
-            columns = {row["name"] for row in client.app.state.core.store.rows("PRAGMA table_info(tasks)")}
-            self.assertTrue({"remind_at", "reminded_at"} <= columns)
-            self.assertEqual(client.get("/api/tasks").status_code, 200)
+            with TestClient(create_app(directory), base_url="http://127.0.0.1",
+                            headers={"X-ECO-Request": "1"}, client=("127.0.0.1", 40000)) as client:
+                columns = {row["name"] for row in client.app.state.core.store.rows("PRAGMA table_info(tasks)")}
+                self.assertTrue({"remind_at", "reminded_at"} <= columns)
+                self.assertEqual(client.get("/api/tasks").status_code, 200)
 
     def test_full_turn_persists_after_restart_and_model_switch(self):
         first = self.configure()
