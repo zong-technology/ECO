@@ -26,6 +26,7 @@ class Turn:
     retry_id: int | None
     privacy: Privacy
     task_tool_revision: int | None
+    voice_turn: bool
 
 
 class Core:
@@ -90,6 +91,8 @@ class Core:
                 raise ValueError("只能重试最后一条未完成的消息")
             text = latest[0]["content"]
 
+        if request.voice_turn and SENSITIVITY.search(text):
+            raise ValueError("语音识别结果可能包含私密内容，未发送到模型。请检查后改用文字。")
         if (DIRECT.match(text) and SENSITIVITY.search(text)) or (len(key) >= 8 and key in text):
             raise ValueError("检测到可能的私密内容，消息未发送。可在记忆中心手动保存私密记忆。")
         history = self.store.messages(conversation_id, before=request.retry_id, limit=60, context=True) if privacy.share_history else []
@@ -106,10 +109,10 @@ class Core:
         )
         self.active.add(conversation_id)
         return Turn(conversation_id, provider_id, config, key, messages, used_ids, text,
-                    request.retry_id, privacy, revision)
+                    request.retry_id, privacy, revision, request.voice_turn)
 
     def memory_event(self, turn):
-        if turn.retry_id or not turn.privacy.memory_enabled:
+        if turn.retry_id or turn.voice_turn or not turn.privacy.memory_enabled:
             return None
         found = candidate(turn.text)
         if not found:

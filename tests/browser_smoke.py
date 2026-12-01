@@ -664,6 +664,159 @@ def test_local_dictation(browser, origin, store, artifacts):
     unsupported.close()
 
 
+def test_continuous_voice(browser, origin, store, artifacts):
+    conversation = store.create_conversation()
+    store.append_message(conversation["id"], "user", "测试连续语音")
+    store.append_message(conversation["id"], "assistant", "随时可以切回文字。")
+    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page.add_init_script(SYNTHETIC_READING + SYNTHETIC_DICTATION + """
+        dictationTest.availability["zh-CN"] = "available";
+    """)
+    sent = []
+    errors = []
+
+    def is_chat(request):
+        return request.method == "POST" and request.url.endswith("/chat")
+
+    def record_chat(request):
+        if is_chat(request):
+            sent.append(request.post_data_json)
+
+    page.on("request", record_chat)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(origin, wait_until="networkidle")
+    expect(page.locator(".message.assistant")).to_contain_text("随时可以切回文字")
+    toggle = page.get_by_role("button", name="连续语音", exact=True)
+    panel = page.get_by_role("region", name="本机连续语音", include_hidden=True)
+    status = panel.get_by_role("status")
+    start = panel.get_by_role("button", name="开始语音对话", exact=True)
+    interrupt = panel.get_by_role("button", name="打断回复", exact=True)
+    resume = panel.get_by_role("button", name="继续语音", exact=True)
+    draft = page.locator("#chat-input")
+    draft.fill("我还没发送的草稿")
+    expect(panel).to_be_hidden()
+    assert page.evaluate("dictationTest.sessions.length") == 0
+    toggle.click()
+    expect(start).to_be_enabled()
+    expect(panel.get_by_label("连续语音语言")).to_have_value("zh-CN")
+    assert page.evaluate("dictationTest.sessions.length") == 0
+
+    start.click()
+    expect(status).to_contain_text("正在听你说话")
+    assert page.evaluate("dictationTest.sessions.map(({lang, processLocally}) => ({lang, processLocally}))") == [
+        {"lang": "zh-CN", "processLocally": True},
+    ]
+    expect(draft).to_have_value("我还没发送的草稿")
+
+    page.evaluate("""
+        () => {
+          const session = dictationTest.sessions.at(-1);
+          session.emit("未完成的识别草稿", false);
+          session.emit("请提议一条待办，这是语音测试。");
+        }
+    """)
+    expect(status).to_contain_text("正在听你说话")
+    assert not sent
+
+    def finish_speaking(text):
+        if text:
+            page.evaluate("(text) => dictationTest.sessions.at(-1).emit(text)", text)
+        with page.expect_request(is_chat) as pending:
+            page.evaluate("dictationTest.sessions.at(-1).onend()")
+        payload = pending.value.post_data_json
+        assert payload["voice_turn"] is True and not payload.get("propose_task"), payload
+        return payload["text"]
+
+    assert finish_speaking(None) == "请提议一条待办，这是语音测试。"
+    expect(status).to_contain_text("正在本机朗读")
+    expect(page.get_by_role("region", name="新增本机待办")).to_have_count(0)
+    assert page.evaluate("dictationTest.sessions.length") == 1
+    assert page.evaluate("readingTest.spoken.at(-1).voice.name") == "Local Chinese"
+    page.screenshot(path=artifacts / "eco-continuous-voice.png")
+    page.evaluate("""
+        () => {
+          for (let index = 0; index < readingTest.spoken.length && index < 20; index++) {
+            readingTest.spoken[index].onend();
+          }
+        }
+    """)
+    expect(status).to_contain_text("正在听你说话")
+    assert page.evaluate("dictationTest.sessions.length") == 2
+
+    assert finish_speaking("请继续整理计划。") == "请继续整理计划。"
+    expect(status).to_contain_text("正在本机朗读")
+    assert page.evaluate("dictationTest.sessions.length") == 2
+    before_interrupt = page.evaluate("readingTest.stops")
+    page.evaluate("() => { window.endInterruptedSpeech = readingTest.spoken.at(-1).onend; }")
+    interrupt.click()
+    expect(status).to_contain_text("语音已暂停")
+    assert page.evaluate("readingTest.stops") > before_interrupt
+    page.evaluate("window.endInterruptedSpeech()")
+    expect(status).to_contain_text("语音已暂停")
+    assert page.evaluate("dictationTest.sessions.length") == 2
+
+    resume.click()
+    expect(status).to_contain_text("正在听你说话")
+    assert finish_speaking("请发一段长回答，测试语音打断。") == "请发一段长回答，测试语音打断。"
+    expect(status).to_contain_text("正在生成回复")
+    spoken = page.evaluate("readingTest.spoken.length")
+    interrupt.click()
+    expect(status).to_contain_text("语音已暂停")
+    assert page.evaluate("dictationTest.sessions.length") == 3
+    assert page.evaluate("readingTest.spoken.length") == spoken
+
+    resume.click()
+    expect(status).to_contain_text("正在听你说话")
+    page.evaluate('dictationTest.sessions.at(-1).onerror({error: "not-allowed"})')
+    expect(status).to_contain_text("语音已暂停")
+    resume.click()
+    expect(status).to_contain_text("正在听你说话")
+    page.evaluate("""
+        () => {
+          const session = dictationTest.sessions.at(-1);
+          const {onresult, onend} = session;
+          Object.defineProperty(document, "hidden", {value: true, configurable: true});
+          document.dispatchEvent(new Event("visibilitychange"));
+          delete document.hidden;
+          onresult({resultIndex: 0, results: [Object.assign([{transcript: "过期的识别结果"}], {isFinal: true})]});
+          onend();
+        }
+    """)
+    expect(panel).to_be_hidden()
+    assert page.evaluate("dictationTest.sessions.at(-1).aborted")
+    assert len(sent) == 3, sent
+    expect(draft).to_have_value("我还没发送的草稿")
+    expect(page.locator("#send")).to_be_enabled()
+    with page.expect_request(is_chat) as manual:
+        page.locator("#send").click()
+    assert manual.value.post_data_json["text"] == "我还没发送的草稿"
+    assert not manual.value.post_data_json.get("voice_turn")
+    expect(page.locator("#stop")).to_be_hidden()
+    assert not errors, errors
+    page.close()
+
+    mobile = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    mobile.add_init_script(SYNTHETIC_READING + SYNTHETIC_DICTATION + """
+        dictationTest.availability["zh-CN"] = "available";
+        window.testLocalVoices = readingTest.voices;
+        readingTest.voices = [];
+    """)
+    mobile.goto(origin, wait_until="networkidle")
+    mobile.get_by_role("button", name="连续语音", exact=True).click()
+    mobile_panel = mobile.get_by_role("region", name="本机连续语音")
+    expect(mobile_panel.get_by_role("status")).to_contain_text("未找到所选语言的本地音源")
+    assert mobile.evaluate("dictationTest.sessions.length") == 0
+    mobile.evaluate("readingTest.voices = testLocalVoices")
+    mobile_panel.get_by_label("连续语音语言").select_option("en-US")
+    expect(mobile_panel.get_by_role("button", name="开始语音对话")).to_be_enabled()
+    assert mobile.evaluate("document.documentElement.scrollWidth") <= 390
+    mobile.screenshot(path=artifacts / "eco-continuous-voice-mobile.png")
+    mobile_panel.get_by_role("button", name="结束语音").click()
+    expect(mobile_panel).to_be_hidden()
+    assert mobile.evaluate("dictationTest.sessions.length") == 0
+    mobile.close()
+
+
 def main():
     artifacts = Path(os.environ.get("ECO_SCREENSHOTS", "artifacts"))
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -676,6 +829,7 @@ def main():
             test_browser(chromium, origin, provider_url, cancelled, artifacts)
             test_local_reading(chromium, origin, app.state.core.store, artifacts)
             test_local_dictation(chromium, origin, app.state.core.store, artifacts)
+            test_continuous_voice(chromium, origin, app.state.core.store, artifacts)
             chromium.close()
     print("Browser smoke passed (synthetic loopback provider and speech events).")
 

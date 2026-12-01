@@ -97,7 +97,15 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .dictation-controls { margin: 0 0 9px; padding: 8px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .dictation-controls [role=status] { flex: 1 1 180px; }
 .dictation-controls select { margin-left: 4px; }
-.compose-actions { display: flex; align-items: center; gap: 8px; }
+#voice-controls { display: grid; gap: 7px; margin: 0 0 9px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+#voice-controls h3 { font-size: 15px; }
+#voice-controls p { color: var(--muted); font-size: 13px; }
+#voice-controls [role=status] { color: var(--text); }
+.voice-head, .voice-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.voice-head { justify-content: space-between; }
+.voice-head label { color: var(--muted); font-size: 13px; }
+.voice-head select { margin-left: 4px; padding: 4px 6px; }
+.compose-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .compose-actions span { min-width: 0; margin-right: auto; padding-left: 9px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .page { flex: 1; min-height: 0; width: 100%; padding: 27px clamp(14px, 5vw, 58px); overflow: auto; display: flex; flex-direction: column; align-items: start; gap: 15px; }
 .page > * { width: min(880px, 100%); }
@@ -145,4 +153,6 @@ dialog::backdrop { background: #03080bb0; }
 @media (max-width: 420px) {
   .form-grid { grid-template-columns: 1fr; }
   .suggestions button { font-size: 13px; }
+  .compose-actions { justify-content: flex-end; }
+  .compose-actions span { flex-basis: 100%; padding-left: 0; }
 }

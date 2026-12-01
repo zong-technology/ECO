@@ -148,6 +148,7 @@ class ChatInput(Input):
     retry_id: int | None = Field(default=None, ge=1)
     provider_id: str | None = Field(default=None, max_length=32)
     propose_task: StrictBool = False
+    voice_turn: StrictBool = False
 
     @model_validator(mode="after")
     def one_action(self):
@@ -155,4 +156,6 @@ class ChatInput(Input):
             raise ValueError("请输入消息或指定重试消息")
         if self.retry_id is not None and self.propose_task:
             raise ValueError("请发送一条新消息以提议待办")
+        if self.voice_turn and (self.propose_task or self.retry_id is not None):
+            raise ValueError("自动发送的语音轮次仅支持新对话消息")
         return self

@@ -78,7 +78,7 @@ ECO 负责需求理解、记忆、决策及任务调度。DeskBox 负责专业�
 | --- | --- | --- |
 | 模型供应商适配 | 接受模型与参数配置，返回推理结果、用量和错误，凭证由安全存储提供 | P1 |
 | 记忆管理与检索 | 支持检索、查看、修改、删除和导出，记录来源、时间及可信度 | P2 |
-| 语音供应商适配 | 支持实时输入输出、打断及恢复，交互层可切换到文字。Alpha 提供浏览器侧本机朗读和单次语音草稿 | P3 |
+| 语音供应商适配 | 支持实时输入输出、打断及恢复，交互层可切换到文字。Alpha 提供浏览器本机朗读、语音草稿和交替语音对话 | P3 |
 | 工具注册与调用 | 描述能力、输入输出及错误，执行前检查授权和必要确认。Alpha 本机已接入新增待办的提议与审批 | P4 |
 
 ## 10. 已有接口与协议差异
@@ -108,6 +108,10 @@ ECO Alpha 采用 Python 3.12、FastAPI 与 SQLite。本机 UI 使用 ECO 自身�
 | `POST /api/conversations/{id}/chat` | 可选的 `propose_task: true` 仅对新消息生效。权限关闭时返回 `403`。通过校验并保存后，NDJSON 产生 `task_proposed` 事件，含 `proposal_id` 和 `awaiting_approval` 状态 |
 | `GET /api/conversations/{id}/messages` | 相关消息带 `task_proposal`，含 `id`、`details`、`status`、`task_id`、`decided_at` 和 `revoked`。`details` 使用本机待办输入结构。批量撤销产生 `cancelled` 和 `revoked: true` |
 | `PUT /api/conversations/{id}/task-proposals/{proposal_id}` | 请求体为 `{"action":"approve"}` 或 `{"action":"reject"}`。权限开启时可确认，创建后返回 `succeeded` 和待办标识，拒绝后返回 `cancelled`。重复决定返回原结果，反向决定返回 `409` 及当前提议，找不到会话对应的提议返回 `404` |
+
+### ECO 本机连续语音
+
+`POST /api/conversations/{id}/chat` 可使用 `voice_turn: true` 标记自动发送的新消息。请求只包含转写文字及常规模型选择。该标记不能与 `propose_task: true` 或 `retry_id` 一起使用。服务端验证模型授权，阻止常见私密线索和已配置模型凭证外发。语音轮次沿用聊天 NDJSON 响应及现有上下文隐私开关，跳过自动记忆动作。
 
 ### DeskBox 现状
 

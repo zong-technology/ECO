@@ -133,6 +133,39 @@ class AppTests(unittest.TestCase):
         with self.new_client() as reopened:
             self.assertEqual(reopened.get(TASK_PERMISSION).json(), {"enabled": True, "pending_count": 0})
 
+    def test_voice_turn_uses_chat_without_tool_or_memory_side_effects(self):
+        self.configure()
+        self.set_task_permission(True)
+        conversation = self.conversation()
+        spoken = "请记住：我偏好喝乌龙茶"
+        events = self.turn(conversation, text=spoken, voice_turn=True)
+        self.assertEqual(events[-1]["status"], "complete")
+        self.assertEqual(self.requests[-1][1]["messages"][-1]["content"], spoken)
+        self.assertNotIn("tools", self.requests[-1][1])
+        self.assertFalse(any(event["type"].startswith("memory_") for event in events))
+        self.assertEqual(self.client.get("/api/memories").json()["items"], [])
+        history = self.client.get(f"/api/conversations/{conversation}/messages").json()["items"]
+        self.assertEqual(history[0]["content"], spoken)
+        self.assertEqual(self.client.get(TASK_PERMISSION).json()["pending_count"], 0)
+
+        chat = f"/api/conversations/{conversation}/chat"
+        cases = (
+            ({"text": "提议待办", "voice_turn": True, "propose_task": True}, 422),
+            ({"retry_id": history[0]["id"], "voice_turn": True}, 422),
+            ({"text": spoken, "voice_turn": "true"}, 422),
+            ({"text": "我的手机号是 13800000000", "voice_turn": True}, 400),
+        )
+        for payload, expected in cases:
+            with self.subTest(expected=expected):
+                response = self.client.post(chat, json=payload)
+                self.assertEqual(response.status_code, expected)
+                self.assertNotIn("13800000000", response.text)
+        self.assertEqual(len(self.requests), 1)
+
+        events = self.turn(conversation, text=spoken)
+        self.assertTrue(any(event["type"] == "memory_saved" for event in events))
+        self.assertEqual(len(self.client.get("/api/memories").json()["items"]), 1)
+
     def test_disabling_task_tool_revokes_pending_proposals_and_preserves_decisions(self):
         self.configure()
         self.set_task_permission(True)

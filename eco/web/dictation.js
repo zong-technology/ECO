@@ -1,16 +1,8 @@
-const ERROR_MESSAGES = {
-  "not-allowed": "浏览器没有授权使用麦克风。允许后可以重试。",
-  "audio-capture": "没有找到可用的麦克风。",
-  "no-speech": "没有识别到语音，可以重试。",
-  "aborted": "语音输入已结束。",
-};
+import {finalTranscript, localRecognition, recognitionError} from "./local-recognition.js";
 
-export function createDictation(panel, toggle, {beforeStart, appendText}) {
-  const Recognition = [window.SpeechRecognition, window.webkitSpeechRecognition].find(
-    (candidate) => typeof candidate === "function" && typeof candidate.available === "function" &&
-      "processLocally" in candidate.prototype,
-  );
-  if (!Recognition) return {supported: false, close() {}};
+export function createDictation(panel, toggle, {beforeOpen, beforeStart, appendText}) {
+  const input = localRecognition();
+  if (!input) return {supported: false, close() {}};
 
   const language = panel.querySelector("select");
   const status = panel.querySelector("[role=status]");
@@ -36,10 +28,6 @@ export function createDictation(panel, toggle, {beforeStart, appendText}) {
     session?.recognition.abort();
   }
 
-  function options() {
-    return {langs: [language.value], processLocally: true};
-  }
-
   function ready(message = "识别的文字会填入草稿，核对后可自行发送。") {
     display(message, "开始输入", start);
   }
@@ -49,7 +37,7 @@ export function createDictation(panel, toggle, {beforeStart, appendText}) {
     display("正在检查本地语音包。");
     let availability;
     try {
-      availability = await Recognition.available(options());
+      availability = await input.available(language.value);
     } catch {
       // Some browsers restrict the language-pack API even if its methods are exposed.
     }
@@ -60,7 +48,7 @@ export function createDictation(panel, toggle, {beforeStart, appendText}) {
         ready();
         break;
       case "downloadable":
-        if (typeof Recognition.install === "function") {
+        if (input.install) {
           display("需要下载所选语言的本地语音包。", "下载语音包", download);
         } else {
           display("请在浏览器中安装所选语言的本地语音包。", "重新检查", check);
@@ -82,7 +70,7 @@ export function createDictation(panel, toggle, {beforeStart, appendText}) {
     display("正在下载本地语音包。", null, null, true);
     let installed;
     try {
-      installed = await Recognition.install(options());
+      installed = await input.install(language.value);
     } catch {
       // Keep typed input available if the browser cannot download the pack.
     }
@@ -94,17 +82,13 @@ export function createDictation(panel, toggle, {beforeStart, appendText}) {
   function start() {
     let recognition;
     try {
-      recognition = new Recognition();
-      recognition.processLocally = true;
-      if (recognition.processLocally !== true) {
-        display("当前浏览器无法启用本机识别。");
-        return;
-      }
-      recognition.lang = language.value;
-      recognition.continuous = false;
-      recognition.interimResults = false;
+      recognition = input.utterance(language.value);
     } catch {
       ready("无法准备本地语音输入，可以重试。");
+      return;
+    }
+    if (!recognition) {
+      display("当前浏览器无法启用本机识别。");
       return;
     }
 
@@ -125,8 +109,7 @@ export function createDictation(panel, toggle, {beforeStart, appendText}) {
     };
     recognition.onresult = (event) => {
       if (active !== session) return;
-      const text = Array.from(event.results).slice(event.resultIndex)
-        .filter((result) => result.isFinal).map((result) => result[0]?.transcript?.trim()).filter(Boolean).join(" ");
+      const text = finalTranscript(event);
       if (!text) return;
       session.message = appendText(text)
         ? "已填入草稿，核对后可自行发送。"
@@ -143,7 +126,7 @@ export function createDictation(panel, toggle, {beforeStart, appendText}) {
       if (error === "language-not-supported" || error === "service-not-allowed") {
         display("浏览器未能启动本地语音服务，请重新检查语言包与权限。", "重新检查", check);
       } else {
-        ready(ERROR_MESSAGES[error] || "本机语音输入失败，可以重试。");
+        ready(recognitionError(error));
       }
     };
 
@@ -161,6 +144,7 @@ export function createDictation(panel, toggle, {beforeStart, appendText}) {
   toggle.onclick = () => {
     if (!panel.hidden) close();
     else {
+      beforeOpen?.();
       panel.hidden = false;
       toggle.setAttribute("aria-expanded", "true");
       toggle.textContent = "关闭语音输入";

@@ -101,7 +101,7 @@ def extensions():
         {"title": title, "status": "尚未接入", "description": description}
         for title, description in (
             ("DeskBox", "任务适配接口已有草案，等待双方确认与联调"),
-            ("实时语音", "连续双向通话和自动打断"),
+            ("实时双向语音", "同时听说、自动打断与语音供应商接入"),
             ("移动终端", "独立的移动端体验"),
             ("硬件扩展", "未来设备和机器人抽象接口"),
         )

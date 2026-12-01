@@ -1,5 +1,6 @@
 import {createDictation} from "./dictation.js";
 import {createReadAloud} from "./speech.js";
+import {createVoiceConversation} from "./voice.js";
 
 const $ = (query) => document.querySelector(query);
 const views = {chat:"对话", tasks:"待办事项", memory:"记忆中心", models:"模型中心", personality:"个性设置", system:"系统设置", extensions:"扩展中心"};
@@ -8,6 +9,7 @@ const state = {view:"chat", providers:[], items:[], offset:0, reminderSettings:n
 const scroll = $("#chat-scroll");
 const reading = createReadAloud($("#reading-controls"), (message) => notice(message, true));
 const dictation = createDictation($("#dictation-controls"), $("#toggle-dictation"), {
+  beforeOpen: () => voice.close(),
   beforeStart: reading.stop,
   appendText: (text) => {
     const input = $("#chat-input");
@@ -17,6 +19,11 @@ const dictation = createDictation($("#dictation-controls"), $("#toggle-dictation
     input.value = draft;
     return true;
   },
+});
+const voice = createVoiceConversation($("#voice-controls"), $("#toggle-voice"), {
+  reading,
+  beforeOpen: () => { dictation.close(); reading.stop(); },
+  submit: (text, controller) => send({text, voice_turn:true}, controller),
 });
 
 function element(tag, text, className) {
@@ -85,6 +92,7 @@ $("#theme").onclick = () => {
 
 async function show(view) {
   if (view !== "chat") {
+    voice.close();
     dictation.close();
     reading.stop();
   }
@@ -122,10 +130,10 @@ proposeTask.checked = false;
 function composerState() {
   const provider = state.providers.find((item) => item.id === select.value);
   const ready = Boolean(provider?.authorized);
-  const busy = Boolean(state.turn || state.switchingConversation);
+  const busy = Boolean(state.turn || state.finalizingTurn || state.switchingConversation);
   proposeTask.disabled = busy || !ready || !state.taskPermission?.enabled || Boolean(state.savingTaskPermission);
   $("#send").disabled = busy || !ready;
-  $("#stop").hidden = !state.turn;
+  $("#stop").hidden = !state.turn || state.voiceTurn;
   $("#stop").disabled = Boolean(state.turn?.signal.aborted);
   select.disabled = busy || !state.providers.length;
   $("#new-chat").disabled = busy;
@@ -133,8 +141,10 @@ function composerState() {
   $("#connect-prompt button").textContent = provider ? "授权模型请求" : "配置聊天模型";
   $("#suggestions").hidden = !ready;
   $("#chat-rule").textContent = ready ? "请求将发往 " + provider.name + "，对话保存在本机" : "对话保存在本机";
+  voice.update(ready ? provider : null, busy);
 }
 select.onchange = () => {
+  voice.close();
   state.model = select.value;
   proposeTask.checked = false;
   composerState();
@@ -365,6 +375,7 @@ function bubble(message) {
     if (reading.supported && message.role === "assistant" && message.status === "complete") {
       head.append(button("朗读", () => {
         notice();
+        voice.close();
         dictation.close();
         reading.play(message.content);
       }));
@@ -401,8 +412,9 @@ async function refreshChat(id = state.current) {
   else if (last && last.status !== "complete") retry(state.items.findLast((item) => item.role === "user")?.id);
 }
 async function openConversation(id) {
-  if (state.turn) { notice("请先停止或等待当前回答。"); return; }
+  if (state.turn || state.finalizingTurn) { notice("请先停止或等待当前回答。"); return; }
   if (state.switchingConversation) return;
+  voice.close();
   state.switchingConversation = true;
   composerState();
   try {
@@ -454,8 +466,8 @@ async function waitForRelease() {
     await new Promise((resolve) => setTimeout(resolve, 70));
   }
 }
-async function send(data) {
-  if (state.turn || state.switchingConversation) return;
+async function send(data, turn = new AbortController()) {
+  if (state.turn || state.finalizingTurn || state.switchingConversation || turn.signal.aborted) return;
   if (data.propose_task && (!state.taskPermission?.enabled || state.savingTaskPermission)) {
     notice("请先在系统设置开启待办提议权限。", true);
     return;
@@ -464,12 +476,14 @@ async function send(data) {
     notice("请先在模型中心授权模型请求。", true);
     return;
   }
+  if (!data.voice_turn) voice.close();
   dictation.close();
+  reading.stop();
   proposeTask.checked = false;
-  const turn = new AbortController();
   state.turn = turn;
+  state.voiceTurn = Boolean(data.voice_turn);
   composerState();
-  let ended = false;
+  let completion;
   let started = false;
   let outputStarted = false;
   let userId = data.retry_id;
@@ -480,7 +494,7 @@ async function send(data) {
   notice();
   try {
     if (!state.current) {
-      const conversation = await api("conversations", "POST");
+      const conversation = await api("conversations", "POST", undefined, {signal:turn.signal});
       state.current = conversation.id;
       localStorage.setItem("eco-conversation", state.current);
     }
@@ -493,7 +507,7 @@ async function send(data) {
       if (event.type === "start") {
         started = true;
         userId = event.user_id;
-        if (data.text && $("#chat-input").value.trim() === data.text) $("#chat-input").value = "";
+        if (!data.voice_turn && data.text && $("#chat-input").value.trim() === data.text) $("#chat-input").value = "";
       }
       if (event.type === "delta") {
         if (!outputStarted) body.textContent = "";
@@ -505,11 +519,13 @@ async function send(data) {
       if (event.type === "memory_candidate") $("#chat-feedback").append(button("审核并保存记忆", () => openMemory(event.memory)));
       if (event.type === "task_proposed") body.textContent = "待办已准备，等待确认。";
       if (event.type === "error") notice(event.message, true);
-      if (event.type === "done") ended = true;
+      if (event.type === "done") completion = event.status;
     });
-    if (!ended) notice("连接中断，可重试这条消息。", true);
+    if (!completion) notice("连接中断，可重试这条消息。", true);
   } catch (error) {
-    if (error.name === "AbortError") notice("已停止生成。");
+    if (error.name === "AbortError") {
+      if (!data.voice_turn) notice("已停止生成。");
+    }
     else notice(error.message, true);
   } finally {
     try {
@@ -517,13 +533,20 @@ async function send(data) {
     } catch (error) {
       notice(error.message, true);
     }
+    state.finalizingTurn = true;
     state.turn = null;
-    composerState();
-    if (state.current) await run(async () => { await refreshChat(); await listConversations(); });
-    else renderMessages();
-    if (!ended && userId && state.items.at(-1)?.status !== "complete") retry(userId);
-    if (data.propose_task) void loadTaskPermission();
+    try {
+      if (state.current) await run(async () => { await refreshChat(); await listConversations(); });
+      else renderMessages();
+      if (!completion && userId && state.items.at(-1)?.status !== "complete") retry(userId);
+      if (data.propose_task) void loadTaskPermission();
+    } finally {
+      state.finalizingTurn = false;
+      state.voiceTurn = false;
+      composerState();
+    }
   }
+  if (completion === "complete" && outputStarted && !turn.signal.aborted) return body.textContent;
 }
 $("#stop").onclick = () => { state.turn?.abort(); composerState(); };
 $("#composer").onsubmit = (event) => {
@@ -973,7 +996,10 @@ async function loadExtensions() {
   const localDictation = card("本机语音输入", dictation.supported
     ? "可选择普通话或英语进行设备端识别，结果留在草稿中。"
     : "当前浏览器未提供设备端语音识别，可以继续用文字输入。");
-  records("#extension-list", [localReading, localDictation,
+  const localVoice = card("本机连续语音", voice.supported
+    ? "开启后可交替说话与收听，可随时打断或切回文字。"
+    : "需要支持本机识别和朗读的浏览器，可继续用文字。");
+  records("#extension-list", [localReading, localDictation, localVoice,
     ...status.extensions.map((item) => card(item.title, item.status + " · " + item.description)),
   ], "没有扩展。");
 }
