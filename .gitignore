@@ -12,5 +12,7 @@ artifacts/
 *.db-*
 *.sqlite*
 *.log
+eco-background.log.*
+eco.instance.lock
 *.key
 *.pem

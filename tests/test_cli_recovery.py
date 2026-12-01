@@ -42,7 +42,7 @@ class SyntheticProvider(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def launch_eco(directory):
+def launch_eco(directory, *, background=False):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -54,9 +54,10 @@ def launch_eco(directory):
         trust_env=False,
         timeout=5,
     ) as client:
-        process = subprocess.Popen(
-            [sys.executable, "-m", "eco"], env=environment, stdout=logs, stderr=subprocess.STDOUT,
-        )
+        command = [sys.executable, "-m", "eco"]
+        if background:
+            command.append("--background")
+        process = subprocess.Popen(command, env=environment, stdout=logs, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 15
             while process.poll() is None and time.monotonic() < deadline:
@@ -91,6 +92,25 @@ def stop(process):
 
 
 class CLIRecoveryTests(unittest.TestCase):
+    def test_background_cli_logs_and_guards_the_data_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            with launch_eco(directory, background=True) as client:
+                duplicate = subprocess.run(
+                    [sys.executable, "-m", "eco"],
+                    env={**os.environ, "ECO_DATA_DIR": str(directory), "ECO_PORT": "0"},
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertEqual(duplicate.returncode, 3, duplicate.stderr)
+                self.assertIn("already running", duplicate.stderr)
+                self.assertEqual(client.get("/status").raise_for_status().json()["status"], "ready")
+
+            log = (directory / "eco-background.log").read_text(encoding="utf-8")
+            self.assertIn("Uvicorn running on http://127.0.0.1:", log)
+            self.assertNotIn("GET /api/status", log)
+            with launch_eco(directory) as client:
+                self.assertEqual(client.get("/status").raise_for_status().json()["status"], "ready")
+
     def test_restart_and_restore_local_data_and_credentials(self):
         with tempfile.TemporaryDirectory() as temporary, ThreadingHTTPServer(
             ("127.0.0.1", 0), SyntheticProvider,
