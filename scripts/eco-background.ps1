@@ -29,10 +29,25 @@ function Get-EcoTask {
 }
 
 function Assert-EcoTask($Task) {
-    if ($Task.Description -ne $description -or @($Task.Actions).Count -ne 1 -or
-        $Task.Principal.UserId -notin @($identity.User.Value, $identity.Name) -or
-        $Task.Principal.LogonType -ne 'Interactive' -or $Task.Principal.RunLevel -ne 'Limited') {
-        throw "Task '$taskName' does not match the ECO task for this account."
+    if ($Task.Description -ne $description -or @($Task.Actions).Count -ne 1) {
+        throw "Task '$taskName' does not match the ECO registration."
+    }
+    $principal = $Task.Principal
+    $owner = $principal.UserId
+    if ($owner -and $owner -notmatch '^S-\d-') {
+        try {
+            $owner = [System.Security.Principal.NTAccount]::new($owner).Translate(
+                [System.Security.Principal.SecurityIdentifier]).Value
+        } catch [System.Security.Principal.IdentityNotMappedException] {
+            throw "The owner of task '$taskName' could not be verified."
+        }
+    }
+    if ($owner -ne $identity.User.Value) {
+        throw "Task '$taskName' belongs to a different account."
+    }
+    if ([string]$principal.LogonType -notin @('Interactive', '3') -or
+        [string]$principal.RunLevel -notin @('Limited', '0')) {
+        throw "Task '$taskName' has unexpected logon type '$($principal.LogonType)' or run level '$($principal.RunLevel)'."
     }
     $launch = $Task.Actions[0]
     if (-not [IO.Path]::IsPathRooted($launch.WorkingDirectory) -or
