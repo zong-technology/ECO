@@ -8,6 +8,7 @@ from .context import build_context, estimate
 from .memory import DIRECT, SENSITIVITY, MemoryConflict, MemoryEngine, candidate
 from .models import GatewayError, InvalidToolCall, OpenAICompatible
 from .settings import Personality, Privacy
+from .store import TASK_TOOL_CHANGED, TASK_TOOL_DISABLED, TaskToolPermissionDenied
 from .tools import CREATE_TASK_SPEC, validate_task_call
 
 logger = logging.getLogger("eco")
@@ -24,7 +25,7 @@ class Turn:
     text: str
     retry_id: int | None
     privacy: Privacy
-    propose_task: bool
+    task_tool_revision: int | None
 
 
 class Core:
@@ -71,6 +72,11 @@ class Core:
             raise ValueError("此会话正在生成，请等待或停止后再发送")
         if not self.store.rows("SELECT id FROM conversations WHERE id=?", (conversation_id,)):
             raise LookupError("会话不存在")
+        revision = None
+        if request.propose_task:
+            revision = self.store.task_tool_revision()
+            if revision is None:
+                raise TaskToolPermissionDenied(TASK_TOOL_DISABLED)
         provider_id = request.provider_id or self.store.setting("default_provider")
         config, key = self.provider(provider_id)
         privacy = self.privacy()
@@ -100,7 +106,7 @@ class Core:
         )
         self.active.add(conversation_id)
         return Turn(conversation_id, provider_id, config, key, messages, used_ids, text,
-                    request.retry_id, privacy, request.propose_task)
+                    request.retry_id, privacy, revision)
 
     def memory_event(self, turn):
         if turn.retry_id or not turn.privacy.memory_enabled:
@@ -130,6 +136,7 @@ class Core:
         user_id = turn.retry_id
         proposal = None
         proposal_id = None
+        proposes_task = turn.task_tool_revision is not None
         try:
             if user_id is None:
                 user_id = self.store.append_message(turn.conversation_id, "user", turn.text)
@@ -137,8 +144,10 @@ class Core:
             memory_event = self.memory_event(turn)
             if memory_event:
                 yield memory_event
+            if proposes_task and self.store.task_tool_revision() != turn.task_tool_revision:
+                raise TaskToolPermissionDenied(TASK_TOOL_CHANGED)
             async with aclosing(self.messages_for(
-                turn.config, turn.key, turn.messages, tool=CREATE_TASK_SPEC if turn.propose_task else None,
+                turn.config, turn.key, turn.messages, tool=CREATE_TASK_SPEC if proposes_task else None,
             )) as stream:
                 async for event in stream:
                     if event.usage is not None:
@@ -150,21 +159,21 @@ class Core:
                         if characters > 150_000:
                             raise GatewayError("模型输出超出本地保存上限")
                         chunks.append(event.text)
-                        if not turn.propose_task:
+                        if not proposes_task:
                             yield {"type": "delta", "text": event.text}
             if proposal is None:
                 text = "".join(chunks)
                 if not text.strip():
                     raise GatewayError("模型没有返回可显示的文本")
-                if turn.propose_task:
+                if proposes_task:
                     # A reply with a tool proposal may claim it already ran. Display only ECO's review card.
                     yield {"type": "delta", "text": text}
             else:
-                proposal_id = self.store.propose_task(turn.conversation_id, proposal)
+                proposal_id = self.store.propose_task(turn.conversation_id, proposal, turn.task_tool_revision)
             status = "complete"
         except asyncio.CancelledError:
             raise
-        except InvalidToolCall as failure:
+        except (InvalidToolCall, TaskToolPermissionDenied) as failure:
             status, error = "failed", str(failure)
             self.store.audit("tool.proposal_blocked")
         except GatewayError as failure:
@@ -175,7 +184,7 @@ class Core:
         finally:
             try:
                 if proposal_id is None:
-                    text = "".join(chunks) if not turn.propose_task or status == "complete" else ""
+                    text = "".join(chunks) if not proposes_task or status == "complete" else ""
                     if text or status == "failed":
                         self.store.append_message(turn.conversation_id, "assistant", text, status)
                 self.store.record_usage(turn.provider_id, turn.config["model"], usage, status)

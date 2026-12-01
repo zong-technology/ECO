@@ -103,9 +103,11 @@ ECO Alpha 采用 Python 3.12、FastAPI 与 SQLite。本机 UI 使用 ECO 自身�
 
 | 接口 | 行为 |
 | --- | --- |
-| `POST /api/conversations/{id}/chat` | 可选的 `propose_task: true` 仅对新消息生效。通过校验并保存后，NDJSON 产生 `task_proposed` 事件，含 `proposal_id` 和 `awaiting_approval` 状态 |
-| `GET /api/conversations/{id}/messages` | 相关消息带 `task_proposal`，含 `id`、`details`、`status`、`task_id` 和 `decided_at`。`details` 使用本机待办输入结构 |
-| `PUT /api/conversations/{id}/task-proposals/{proposal_id}` | 请求体为 `{"action":"approve"}` 或 `{"action":"reject"}`。审批使用原提议参数，成功创建后返回 `succeeded` 和待办标识，拒绝后返回 `cancelled`。重复决定返回原结果，反向决定返回 `409` 及当前提议，找不到会话对应的提议返回 `404` |
+| `GET /api/tools/task-proposals/permission` | 查询 `enabled` 和 `pending_count`。权限默认关闭 |
+| `PUT /api/tools/task-proposals/permission` | 接收 `{"enabled":true}` 或 `{"enabled":false}`，返回当前设置、待审批数量及本次 `revoked_count`。关闭时在同一事务撤销全部待审批提议 |
+| `POST /api/conversations/{id}/chat` | 可选的 `propose_task: true` 仅对新消息生效。权限关闭时返回 `403`。通过校验并保存后，NDJSON 产生 `task_proposed` 事件，含 `proposal_id` 和 `awaiting_approval` 状态 |
+| `GET /api/conversations/{id}/messages` | 相关消息带 `task_proposal`，含 `id`、`details`、`status`、`task_id`、`decided_at` 和 `revoked`。`details` 使用本机待办输入结构。批量撤销产生 `cancelled` 和 `revoked: true` |
+| `PUT /api/conversations/{id}/task-proposals/{proposal_id}` | 请求体为 `{"action":"approve"}` 或 `{"action":"reject"}`。权限开启时可确认，创建后返回 `succeeded` 和待办标识，拒绝后返回 `cancelled`。重复决定返回原结果，反向决定返回 `409` 及当前提议，找不到会话对应的提议返回 `404` |
 
 ### DeskBox 现状
 

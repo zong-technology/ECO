@@ -20,7 +20,7 @@ from .reminders import ReminderChanged, ReminderHub, run_reminder_scheduler
 from .security import browser_allowed, is_loopback
 from .settings import (
     ChatInput, Personality, Privacy, Provider, ReminderAcknowledgement, ReminderAction,
-    ReminderSettings, TaskReminderDetails, TaskStatus, ToolDecision,
+    ReminderSettings, TaskReminderDetails, TaskStatus, TaskToolPermission, ToolDecision,
 )
 from .store import ProposalDecided, Store, data_directory
 
@@ -202,6 +202,14 @@ def create_app(directory=None, transport=None, reminder_interval=30):
             return store.decide_task_proposal(conversation_id, proposal_id, payload.action)
         except ProposalDecided as conflict:
             return JSONResponse({"detail": "此待办提议已有决定", "proposal": conflict.proposal}, status_code=409)
+
+    @app.get("/api/tools/task-proposals/permission")
+    async def task_tool_permission():
+        return store.task_tool_permission()
+
+    @app.put("/api/tools/task-proposals/permission")
+    async def save_task_tool_permission(payload: TaskToolPermission):
+        return store.set_task_tool_permission(payload.enabled)
 
     @app.get("/api/personality")
     async def personality():

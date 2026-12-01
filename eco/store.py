@@ -9,6 +9,10 @@ from uuid import uuid4
 from .reminders import ReminderChanged, quiet_hours_active, reminder_window
 from .security import Vault
 
+TASK_TOOL_SETTING = "task_tool_permission"
+TASK_TOOL_DISABLED = "待办提议权限已关闭，请在系统设置开启后再试"
+TASK_TOOL_CHANGED = "待办提议权限已变更，请重新授权该条消息"
+
 
 def now() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds")
@@ -25,6 +29,10 @@ def data_directory() -> Path:
 class ProposalDecided(Exception):
     def __init__(self, proposal):
         self.proposal = proposal
+
+
+class TaskToolPermissionDenied(PermissionError):
+    pass
 
 
 class Store:
@@ -80,7 +88,7 @@ class Store:
                     message_id INTEGER NOT NULL UNIQUE REFERENCES messages(id),
                     details TEXT NOT NULL,
                     status TEXT NOT NULL CHECK (status IN ('awaiting_approval', 'succeeded', 'cancelled')),
-                    task_id TEXT, decided_at TEXT
+                    task_id TEXT, decided_at TEXT, revoked INTEGER NOT NULL DEFAULT 0
                 );
             """)
             task_columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
@@ -95,6 +103,9 @@ class Store:
                 "CREATE INDEX IF NOT EXISTS tasks_active_reminders ON tasks(julianday(remind_at)) "
                 "WHERE completed_at IS NULL AND remind_at IS NOT NULL AND reminder_paused=0"
             )
+            proposal_columns = {row["name"] for row in connection.execute("PRAGMA table_info(task_proposals)")}
+            if "revoked" not in proposal_columns:
+                connection.execute("ALTER TABLE task_proposals ADD COLUMN revoked INTEGER NOT NULL DEFAULT 0")
 
     @contextmanager
     def connect(self):
@@ -117,10 +128,14 @@ class Store:
 
     def set_setting(self, name, value):
         with self.connect() as connection:
-            connection.execute(
-                "INSERT INTO settings VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
-                (name, json.dumps(value, ensure_ascii=False)),
-            )
+            self._write_setting(connection, name, value)
+
+    @staticmethod
+    def _write_setting(connection, name, value):
+        connection.execute(
+            "INSERT INTO settings VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+            (name, json.dumps(value, ensure_ascii=False)),
+        )
 
     def providers(self):
         return [
@@ -230,15 +245,60 @@ class Store:
             return dict(cursor.fetchone())
 
     @staticmethod
+    def _read_task_tool_permission(connection):
+        row = connection.execute("SELECT value FROM settings WHERE name=?", (TASK_TOOL_SETTING,)).fetchone()
+        return json.loads(row["value"]) if row else {"enabled": False, "revision": 0}
+
+    @staticmethod
+    def _pending_proposal_count(connection):
+        return connection.execute("SELECT count(*) FROM task_proposals WHERE status='awaiting_approval'").fetchone()[0]
+
+    def task_tool_permission(self):
+        with self.connect() as connection:
+            connection.execute("BEGIN")
+            policy = self._read_task_tool_permission(connection)
+            return {"enabled": policy["enabled"], "pending_count": self._pending_proposal_count(connection)}
+
+    def task_tool_revision(self):
+        with self.connect() as connection:
+            policy = self._read_task_tool_permission(connection)
+            return policy["revision"] if policy["enabled"] else None
+
+    def set_task_tool_permission(self, enabled):
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            policy = self._read_task_tool_permission(connection)
+            timestamp = now()
+            if policy["enabled"] != enabled:
+                self._write_setting(connection, TASK_TOOL_SETTING, {"enabled": enabled, "revision": policy["revision"] + 1})
+                event = "tool.task_permission_enabled" if enabled else "tool.task_permission_disabled"
+                connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", (event, timestamp))
+            revoked_count = 0
+            if not enabled:
+                revoked_count = connection.execute("""
+                    UPDATE task_proposals SET status='cancelled', revoked=1, decided_at=?
+                    WHERE status='awaiting_approval'
+                """, (timestamp,)).rowcount
+                if revoked_count:
+                    connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)",
+                                       ("tool.task_proposals_revoked", timestamp))
+            return {"enabled": enabled, "pending_count": self._pending_proposal_count(connection), "revoked_count": revoked_count}
+
+    @staticmethod
     def _task_proposal_view(row):
         return {
             "id": row["id"], "status": row["status"], "details": json.loads(row["details"]),
-            "task_id": row["task_id"], "decided_at": row["decided_at"],
+            "task_id": row["task_id"], "decided_at": row["decided_at"], "revoked": bool(row["revoked"]),
         }
 
-    def propose_task(self, conversation_id, details):
-        proposal_id, timestamp = uuid4().hex, now()
+    def propose_task(self, conversation_id, details, revision):
+        proposal_id = uuid4().hex
         with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            policy = self._read_task_tool_permission(connection)
+            if not policy["enabled"] or revision != policy["revision"]:
+                raise TaskToolPermissionDenied(TASK_TOOL_CHANGED)
+            timestamp = now()
             message_id = self._append_message(connection, conversation_id, "assistant", "", "complete", timestamp)
             connection.execute(
                 """INSERT INTO task_proposals(id, message_id, details, status)
@@ -268,6 +328,8 @@ class Store:
             timestamp = now()
             task_id = None
             if target == "succeeded":
+                if not self._read_task_tool_permission(connection)["enabled"]:
+                    raise TaskToolPermissionDenied(TASK_TOOL_DISABLED)
                 task_id = self._insert_task(connection, proposal["details"], timestamp)["id"]
             connection.execute(
                 "UPDATE task_proposals SET status=?, task_id=?, decided_at=? WHERE id=?",

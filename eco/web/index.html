@@ -77,7 +77,10 @@
             <p role="status"></p>
             <button class="quiet" type="button" hidden></button>
           </div>
-          <label class="check proposal-option"><input id="chat-propose-task" type="checkbox" autocomplete="off">允许本条消息提议待办</label>
+          <div class="proposal-option">
+            <label class="check"><input id="chat-propose-task" type="checkbox" autocomplete="off" disabled>允许本条消息提议待办</label>
+            <button class="quiet" id="chat-tool-permission" type="button" data-view="system">管理工具权限</button>
+          </div>
           <div class="compose-actions">
             <span id="chat-rule">对话保存在本机</span>
             <button class="quiet" id="toggle-dictation" type="button" aria-controls="dictation-controls" aria-expanded="false" hidden>语音输入</button>
@@ -161,6 +164,17 @@
         <label class="check"><input name="share_history" type="checkbox">允许发送必要的近期对话给已授权供应商</label>
         <button class="primary">保存隐私设置</button>
       </form>
+      <section class="panel" id="tool-permissions" aria-labelledby="tool-permissions-title">
+        <h3 id="tool-permissions-title">工具权限</h3>
+        <strong>对话待办提议</strong>
+        <p>开启后，仍需在每条消息中授权提议，并确认后才会创建待办。</p>
+        <p id="task-tool-status" role="status">正在读取权限…</p>
+        <div class="record-actions">
+          <button class="primary" type="button" id="enable-task-proposals" hidden>开启待办提议权限</button>
+          <button class="quiet" type="button" id="revoke-task-proposals" hidden>关闭并撤销待审批提议</button>
+          <button class="quiet" type="button" id="retry-task-tool-status" hidden>重新读取权限</button>
+        </div>
+      </section>
       <div class="panel"><h3>最近操作记录</h3><ul id="audit"></ul></div>
     </section>
 

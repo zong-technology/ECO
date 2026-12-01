@@ -67,6 +67,10 @@ class ToolDecision(Input):
     action: Literal["approve", "reject"]
 
 
+class TaskToolPermission(Input):
+    enabled: StrictBool
+
+
 class ReminderSettings(Input):
     enabled: StrictBool = True
     quiet_enabled: StrictBool = False

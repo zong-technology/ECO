@@ -56,7 +56,10 @@ def mock_provider():
         async def stream():
             try:
                 if payload.get("tools"):
-                    title = "审阅下周计划" if "下周" in text else "回顾阅读进度"
+                    if "测试撤销" in text:
+                        title = "测试撤销权限"
+                    else:
+                        title = "审阅下周计划" if "下周" in text else "回顾阅读进度"
                     call = {"index": 0, "type": "function", "function": {
                         "name": "create_local_task", "arguments": json.dumps({
                             "title": title, "notes": "检查已完成的事项", "due_on": "2035-03-04",
@@ -83,7 +86,8 @@ def mock_provider():
 
 
 def test_browser(browser, origin, provider_url, cancelled, artifacts):
-    page = browser.new_page(viewport={"width": 1400, "height": 920}, timezone_id="UTC")
+    context = browser.new_context(viewport={"width": 1400, "height": 920}, timezone_id="UTC")
+    page = context.new_page()
     page.add_init_script("""
         window.notificationTest = {permissionRequests:0, notifications:[]};
         window.Notification = class {
@@ -241,6 +245,8 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
         page.locator("#chat-input").fill(text)
         page.locator("#send").click()
 
+    opt_in = page.get_by_label("允许本条消息提议待办")
+    expect(opt_in).to_be_disabled()
     send("请记住：我偏好喝茉莉花茶")
     expect(page.locator("#stop")).to_be_visible()
     expect(page.locator(".message.assistant p").last).to_contain_text("分成三步")
@@ -268,8 +274,13 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     page.reload(wait_until="networkidle")
     expect(page.locator(".message.assistant p").last).to_contain_text("回顾进度")
 
+    page.get_by_role("button", name="管理工具权限").click()
+    permissions = page.get_by_role("region", name="工具权限")
+    expect(permissions.get_by_role("status")).to_have_text("权限已关闭 · 待审批提议 0 条")
+    enable_permission = permissions.get_by_role("button", name="开启待办提议权限")
+    enable_permission.click()
+    expect(permissions.get_by_role("status")).to_have_text("权限已开启 · 待审批提议 0 条")
     page.get_by_role("button", name="新建会话").click()
-    opt_in = page.get_by_label("允许本条消息提议待办")
     expect(opt_in).not_to_be_checked()
     opt_in.check()
     send("请在 2035-03-04 前审阅下周计划，提议一条待办。")
@@ -293,6 +304,45 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     page.locator("#navigation [data-view=tasks]").click()
     expect(open_tasks).to_contain_text("审阅下周计划")
     expect(open_tasks).not_to_contain_text("回顾阅读进度")
+
+    page.locator("#navigation [data-view=chat]").click()
+    opt_in.check()
+    send("请提议一条待办，用于测试撤销权限。")
+    revoked = page.get_by_role("region", name="新增本机待办").filter(has_text="测试撤销权限")
+    expect(revoked).to_contain_text("等待确认")
+    observer = page.context.new_page()
+    observer.goto(origin, wait_until="networkidle")
+    other_card = observer.get_by_role("region", name="新增本机待办").filter(has_text="测试撤销权限")
+    expect(other_card).to_contain_text("等待确认")
+    page.locator("#navigation [data-view=system]").click()
+    expect(permissions.get_by_role("status")).to_have_text("权限已开启 · 待审批提议 1 条")
+    permissions.screenshot(path=artifacts / "eco-tool-permissions.png")
+    permissions.get_by_role("button", name="关闭并撤销待审批提议").click()
+    expect(permissions.get_by_role("status")).to_have_text("权限已关闭 · 待审批提议 0 条")
+    expect(page.locator("#notice")).to_contain_text("已撤销 1 条待审批提议")
+    expect(page.locator("#audit")).to_contain_text("撤销待审批提议")
+    expect(other_card).to_contain_text("已撤销提议")
+    expect(observer.get_by_label("允许本条消息提议待办")).to_be_disabled()
+    page.locator("#navigation [data-view=chat]").click()
+    expect(revoked).to_contain_text("已撤销提议")
+    expect(revoked.get_by_role("button", name="确认创建")).to_have_count(0)
+    expect(opt_in).to_be_disabled()
+    send("检查关闭工具后的普通聊天。")
+    expect(page.locator(".message.assistant p").last).to_contain_text("回顾进度")
+    expect(page.locator("#stop")).to_be_hidden()
+    page.locator("#navigation [data-view=tasks]").click()
+    expect(open_tasks).not_to_contain_text("测试撤销权限")
+
+    page.locator("#navigation [data-view=system]").click()
+    enable_permission.click()
+    expect(permissions.get_by_role("status")).to_have_text("权限已开启 · 待审批提议 0 条")
+    expect(observer.get_by_label("允许本条消息提议待办")).to_be_enabled()
+    expect(other_card.get_by_role("button", name="确认创建")).to_have_count(0)
+    observer.close()
+    page.reload(wait_until="networkidle")
+    expect(revoked).to_contain_text("已撤销提议")
+    expect(revoked.get_by_role("button", name="确认创建")).to_have_count(0)
+    expect(opt_in).to_be_enabled()
 
     page.locator("#navigation [data-view=memory]").click()
     search = page.locator("#memory-search")
@@ -326,7 +376,7 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     expect(privacy).not_to_be_checked()
     page.locator("#navigation [data-view=extensions]").click()
     expect(page.locator("#extension-list")).to_contain_text("尚未接入")
-    page.close()
+    context.close()
 
     mobile = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
     mobile.on("pageerror", lambda error: errors.append(str(error)))
@@ -373,6 +423,12 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     mobile.screenshot(path=artifacts / "eco-recurring-reminders-mobile.png")
     mobile_dialog.get_by_role("button", name="保存待办").click()
     expect(mobile.locator("#open-tasks")).to_contain_text("每天回顾学习进度")
+    assert mobile.evaluate("document.documentElement.scrollWidth") <= 390
+
+    mobile.locator("#navigation [data-view=system]").click()
+    mobile_permissions = mobile.get_by_role("region", name="工具权限")
+    expect(mobile_permissions.get_by_role("status")).to_have_text("权限已开启 · 待审批提议 0 条")
+    mobile_permissions.screenshot(path=artifacts / "eco-tool-permissions-mobile.png")
     assert mobile.evaluate("document.documentElement.scrollWidth") <= 390
     mobile.close()
     assert not errors, errors

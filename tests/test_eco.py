@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -17,6 +18,8 @@ from eco.api import create_app
 from eco.context import build_context, estimate
 from eco.integrations import Call, DeskBoxAdapter, TaskEvent, TaskRequest, TaskSnapshot
 from eco.settings import Personality
+
+TASK_PERMISSION = "/api/tools/task-proposals/permission"
 
 
 def provider(**changes):
@@ -105,8 +108,138 @@ class AppTests(unittest.TestCase):
         history = self.client.get(f"/api/conversations/{conversation}/messages").raise_for_status().json()["items"]
         return history[-1]["task_proposal"]
 
+    def set_task_permission(self, enabled, client=None):
+        return (client or self.client).put(TASK_PERMISSION, json={"enabled": enabled}).raise_for_status().json()
+
+    def test_task_tool_permission_defaults_off_without_sending_a_model_request(self):
+        self.configure()
+        chat = f"/api/conversations/{self.conversation()}/chat"
+        self.assertEqual(self.client.get(TASK_PERMISSION).json(), {"enabled": False, "pending_count": 0})
+        self.assertEqual(self.client.post(chat, json={"text": "请提议一条待办", "propose_task": True}).status_code, 403)
+        self.assertEqual(self.requests, [])
+        for body in ({"enabled": "true"}, {"enabled": 1}, {"enabled": True, "extra": 1}, {}):
+            self.assertEqual(self.client.put(TASK_PERMISSION, json=body).status_code, 422)
+        self.assertEqual(self.client.put(TASK_PERMISSION, json={"enabled": True}, headers={
+            "Origin": "https://other.example",
+        }).status_code, 403)
+        self.assertEqual(self.client.put(TASK_PERMISSION, json={"enabled": True}, headers={
+            "X-ECO-Request": "",
+        }).status_code, 403)
+        self.assertEqual(self.client.get(TASK_PERMISSION).json(), {"enabled": False, "pending_count": 0})
+        response = self.client.post(chat, json={"text": "继续普通对话"}).raise_for_status()
+        self.assertEqual(json.loads(response.text.splitlines()[-1])["status"], "complete")
+        self.assertNotIn("tools", self.requests[-1][1])
+        self.assertEqual(self.set_task_permission(True), {"enabled": True, "pending_count": 0, "revoked_count": 0})
+        with self.new_client() as reopened:
+            self.assertEqual(reopened.get(TASK_PERMISSION).json(), {"enabled": True, "pending_count": 0})
+
+    def test_disabling_task_tool_revokes_pending_proposals_and_preserves_decisions(self):
+        self.configure()
+        self.set_task_permission(True)
+
+        def propose(title):
+            conversation = self.conversation()
+            self.tool_calls = [self.task_call({"title": title, "notes": "仅供本地审核的备注"})]
+            self.turn(conversation, text="请提议一条待办", propose_task=True)
+            proposal = self.tool_proposal(conversation)
+            self.assertIs(proposal["revoked"], False)
+            return conversation, f"/api/conversations/{conversation}/task-proposals/{proposal['id']}"
+
+        _, approve_path = propose("已确认保留")
+        approved = self.client.put(approve_path, json={"action": "approve"}).raise_for_status().json()
+        _, reject_path = propose("用户主动拒绝")
+        rejected = self.client.put(reject_path, json={"action": "reject"}).raise_for_status().json()
+        pending = [propose("待撤销的提议"), propose("另一个会话的待撤销提议")]
+        self.assertEqual(self.client.get(TASK_PERMISSION).json(), {"enabled": True, "pending_count": 2})
+        self.assertEqual(self.set_task_permission(False), {"enabled": False, "pending_count": 0, "revoked_count": 2})
+        self.assertEqual(self.set_task_permission(False), {"enabled": False, "pending_count": 0, "revoked_count": 0})
+        for conversation, _ in pending:
+            proposal = self.tool_proposal(conversation)
+            self.assertEqual(proposal["status"], "cancelled")
+            self.assertIs(proposal["revoked"], True)
+            self.assertIsNone(proposal["task_id"])
+            self.assertIsNotNone(proposal["decided_at"])
+
+        with self.new_client() as reopened:
+            self.assertEqual(reopened.get(TASK_PERMISSION).json(), {"enabled": False, "pending_count": 0})
+            self.set_task_permission(True, reopened)
+            for conversation, path in pending:
+                response = reopened.put(path, json={"action": "approve"})
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(response.json()["proposal"], self.tool_proposal(conversation))
+            self.assertEqual(reopened.put(approve_path, json={"action": "approve"}).json(), approved)
+            self.assertEqual(reopened.put(reject_path, json={"action": "reject"}).json(), rejected)
+            tasks = reopened.get("/api/tasks").json()["items"]
+            self.assertEqual([task["id"] for task in tasks], [approved["task_id"]])
+            audit = reopened.get("/api/status").json()["audit"]
+            events = [item["event"] for item in audit]
+            self.assertEqual(events.count("tool.task_permission_enabled"), 2)
+            self.assertEqual(events.count("tool.task_permission_disabled"), 1)
+            self.assertEqual(events.count("tool.task_proposals_revoked"), 1)
+            self.assertNotIn("仅供本地审核的备注", str(audit))
+            self.assertNotIn("待撤销的提议", str(audit))
+
+    def test_response_in_flight_cannot_create_proposal_after_permission_is_reenabled(self):
+        self.configure()
+        self.set_task_permission(True)
+        conversation = self.conversation()
+        self.tool_calls = [self.task_call({"title": "跨越两次授权的旧回复"})]
+        request_started, response_released = Event(), Event()
+
+        def delayed_upstream(request):
+            request_started.set()
+            if not response_released.wait(timeout=10):
+                raise RuntimeError("测试没有及时释放模拟供应商")
+            return self.upstream(request)
+
+        with patch.object(self.transport, "handler", delayed_upstream), ThreadPoolExecutor(max_workers=1) as pool:
+            turn = pool.submit(self.turn, conversation, text="请提议一条待办", propose_task=True)
+            try:
+                self.assertTrue(request_started.wait(timeout=10), "请求没有到达模拟供应商")
+                with self.new_client() as settings_client:
+                    self.set_task_permission(False, settings_client)
+                    self.set_task_permission(True, settings_client)
+            finally:
+                response_released.set()
+            events = turn.result(timeout=10)
+
+        self.assertEqual(events[-1]["status"], "failed")
+        self.assertFalse(any(event["type"] == "task_proposed" for event in events))
+        history = self.client.get(f"/api/conversations/{conversation}/messages").json()["items"]
+        self.assertFalse(any("task_proposal" in message for message in history))
+        self.assertEqual(self.client.get(TASK_PERMISSION).json(), {"enabled": True, "pending_count": 0})
+        self.turn(conversation, text="重新提议一条待办", propose_task=True)
+        self.assertEqual(self.tool_proposal(conversation)["status"], "awaiting_approval")
+
+    def test_legacy_pending_proposal_can_be_revoked_with_permission_already_off(self):
+        conversation = self.conversation()
+        store = self.client.app.state.core.store
+        message_id = store.append_message(conversation, "assistant", "", "complete")
+        proposal_id = uuid4().hex
+        with store.connect() as connection:
+            connection.execute("DROP TABLE task_proposals")
+            connection.execute("""CREATE TABLE task_proposals (
+                id TEXT PRIMARY KEY, message_id INTEGER NOT NULL UNIQUE REFERENCES messages(id),
+                details TEXT NOT NULL, status TEXT NOT NULL, task_id TEXT, decided_at TEXT
+            )""")
+            connection.execute(
+                "INSERT INTO task_proposals (id, message_id, details, status) VALUES (?, ?, ?, 'awaiting_approval')",
+                (proposal_id, message_id, json.dumps({"title": "旧版本待审批", "notes": "", "due_on": None, "remind_at": None})),
+            )
+        path = f"/api/conversations/{conversation}/task-proposals/{proposal_id}"
+        with self.new_client() as reopened:
+            self.assertEqual(reopened.get(TASK_PERMISSION).json(), {"enabled": False, "pending_count": 1})
+            self.assertEqual(reopened.put(path, json={"action": "approve"}).status_code, 403)
+            self.assertEqual(self.set_task_permission(False, reopened), {"enabled": False, "pending_count": 0, "revoked_count": 1})
+            self.set_task_permission(True, reopened)
+            response = reopened.put(path, json={"action": "approve"})
+            self.assertEqual(response.status_code, 409)
+            self.assertIs(response.json()["proposal"]["revoked"], True)
+            self.assertEqual(reopened.get("/api/tasks").json()["items"], [])
+
     def test_streaming_task_proposal_respects_opt_in_and_approval(self):
         self.configure()
+        self.set_task_permission(True)
         conversation = self.conversation()
         chat = f"/api/conversations/{conversation}/chat"
         self.tool_calls = [self.task_call({
@@ -168,6 +301,7 @@ class AppTests(unittest.TestCase):
 
     def test_nonstreaming_task_proposal_can_be_rejected(self):
         self.configure(stream=False)
+        self.set_task_permission(True)
         self.tool_calls = [self.task_call({"title": "不会进入待办的提议"})]
         conversation = self.conversation()
         self.assertEqual(self.turn(conversation, text="提议待办", propose_task=True)[-1]["status"], "complete")
@@ -183,6 +317,7 @@ class AppTests(unittest.TestCase):
 
     def test_unsupported_tool_request_can_retry_as_text(self):
         self.configure()
+        self.set_task_permission(True)
         self.mode = "reject-tools"
         conversation = self.conversation()
         result = self.turn(conversation, text="请提议一条待办", propose_task=True)
@@ -196,6 +331,7 @@ class AppTests(unittest.TestCase):
 
     def test_invalid_or_incomplete_tool_proposals_do_not_persist(self):
         self.configure()
+        self.set_task_permission(True)
         valid = self.task_call({"title": "整理笔记"})
         malformed = {"type": "function", "function": {"name": "create_local_task", "arguments": '{"title":'}}
         cases = {

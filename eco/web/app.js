@@ -98,6 +98,7 @@ async function show(view) {
   }
   $("#view-title").textContent = views[view];
   $(".model-picker").hidden = view === "tasks";
+  if (view === "chat") void loadTaskPermission(true);
   if (view === "tasks") await loadTaskPage();
   if (view === "memory") await loadMemories();
   if (view === "models") await loadModels(true);
@@ -114,12 +115,15 @@ for (const node of document.querySelectorAll("button[data-prompt]")) node.onclic
 
 const select = $("#chat-provider");
 const proposeTask = $("#chat-propose-task");
+const taskPermissionPath = "tools/task-proposals/permission";
+const taskPermissionUpdates = window.BroadcastChannel ? new BroadcastChannel("eco-task-permissions") : null;
+let taskPermissionVersion = 0;
 proposeTask.checked = false;
 function composerState() {
   const provider = state.providers.find((item) => item.id === select.value);
   const ready = Boolean(provider?.authorized);
   const busy = Boolean(state.turn || state.switchingConversation);
-  proposeTask.disabled = busy || !ready;
+  proposeTask.disabled = busy || !ready || !state.taskPermission?.enabled || Boolean(state.savingTaskPermission);
   $("#send").disabled = busy || !ready;
   $("#stop").hidden = !state.turn;
   $("#stop").disabled = Boolean(state.turn?.signal.aborted);
@@ -135,6 +139,86 @@ select.onchange = () => {
   proposeTask.checked = false;
   composerState();
 };
+
+function renderTaskPermission() {
+  const permission = state.taskPermission;
+  const saving = Boolean(state.savingTaskPermission);
+  const enable = $("#enable-task-proposals");
+  const revoke = $("#revoke-task-proposals");
+  $("#tool-permissions").setAttribute("aria-busy", String(saving));
+  $("#task-tool-status").textContent = permission
+    ? `${permission.enabled ? "权限已开启" : "权限已关闭"} · 待审批提议 ${permission.pending_count} 条`
+    : state.taskPermissionUnavailable ? "暂时无法读取权限。" : "正在读取权限…";
+  enable.hidden = !permission || permission.enabled;
+  revoke.hidden = !permission || (!permission.enabled && permission.pending_count === 0);
+  revoke.textContent = permission?.enabled ? "关闭并撤销待审批提议" : "撤销待审批提议";
+  enable.disabled = saving;
+  revoke.disabled = saving;
+  $("#retry-task-tool-status").hidden = !state.taskPermissionUnavailable;
+  $("#chat-tool-permission").hidden = Boolean(permission?.enabled);
+  if (!permission?.enabled) proposeTask.checked = false;
+  for (const approve of document.querySelectorAll("[data-task-approve]")) {
+    approve.disabled = !permission?.enabled || saving;
+  }
+  composerState();
+}
+
+async function loadTaskPermission(refreshProposals = false) {
+  if (state.savingTaskPermission) return;
+  const version = ++taskPermissionVersion;
+  let permission;
+  try {
+    permission = await api(taskPermissionPath);
+  } catch {
+    if (version !== taskPermissionVersion) return;
+    state.taskPermission = null;
+    state.taskPermissionUnavailable = true;
+    renderTaskPermission();
+    return;
+  }
+  if (version !== taskPermissionVersion) return;
+  const disabledNow = state.taskPermission?.enabled && !permission.enabled;
+  state.taskPermission = permission;
+  state.taskPermissionUnavailable = false;
+  renderTaskPermission();
+  if ((disabledNow || refreshProposals) && state.view === "chat" && state.current && !state.turn
+      && !state.switchingConversation && state.items.some((item) => item.task_proposal?.status === "awaiting_approval")) {
+    await run(() => refreshChat());
+  }
+}
+
+async function saveTaskPermission(enabled) {
+  if (state.savingTaskPermission) return;
+  if (!enabled && !window.confirm("关闭权限并撤销所有待审批的待办提议？已创建的待办会保留。")) return;
+  ++taskPermissionVersion;
+  state.savingTaskPermission = true;
+  renderTaskPermission();
+  let permission;
+  try {
+    permission = await api(taskPermissionPath, "PUT", {enabled});
+    state.taskPermission = permission;
+    state.taskPermissionUnavailable = false;
+  } catch (error) {
+    state.taskPermission = null;
+    state.taskPermissionUnavailable = true;
+    throw error;
+  } finally {
+    state.savingTaskPermission = false;
+    renderTaskPermission();
+  }
+  taskPermissionUpdates?.postMessage(null);
+  const detail = permission.revoked_count ? `已撤销 ${permission.revoked_count} 条待审批提议。` : "";
+  notice(enabled ? "已开启待办提议权限。" : "已关闭待办提议权限。" + detail);
+  if (!enabled && state.current && !state.turn && !state.switchingConversation) {
+    await refreshChat().catch(() => {});
+  }
+  if (state.view === "system") await api("status").then(({audit}) => renderAudit(audit)).catch(() => {});
+}
+
+$("#enable-task-proposals").onclick = () => run(() => saveTaskPermission(true));
+$("#revoke-task-proposals").onclick = () => run(() => saveTaskPermission(false));
+$("#retry-task-tool-status").onclick = () => run(loadTaskPermission);
+taskPermissionUpdates?.addEventListener("message", () => void loadTaskPermission(true));
 
 function card(title, description, actions = []) {
   const node = element("article", undefined, "record");
@@ -236,7 +320,7 @@ function taskProposalCard(proposal, conversation) {
   for (const [label, value] of [["标题", title], ["备注", notes || "无"], ["截止日期", due_on || "未设置"], ["提醒时间", reminder]]) {
     details.append(element("dt", label), element("dd", value));
   }
-  node.append(heading, details, element("div", descriptions[proposal.status]));
+  node.append(heading, details, element("div", proposal.revoked ? "已撤销提议" : descriptions[proposal.status]));
   if (proposal.status !== "awaiting_approval") return node;
 
   const actions = element("div", undefined, "record-actions");
@@ -247,7 +331,7 @@ function taskProposalCard(proposal, conversation) {
     document.getElementById(heading.id)?.closest(".task-proposal")?.replaceWith(taskProposalCard(next, conversation));
   }
   async function decide(action) {
-    for (const control of actions.children) control.disabled = true;
+    actions.inert = true;
     try {
       const next = await api(`conversations/${conversation}/task-proposals/${proposal.id}`, "PUT", {action});
       replace(next);
@@ -256,11 +340,14 @@ function taskProposalCard(proposal, conversation) {
       if (error.status === 409 && error.payload.proposal) replace(error.payload.proposal);
       throw error;
     } finally {
-      for (const control of actions.children) control.disabled = false;
+      actions.inert = false;
+      void loadTaskPermission();
     }
   }
   const approve = button("确认创建", () => decide("approve"));
   approve.className = "primary";
+  approve.dataset.taskApprove = "";
+  approve.disabled = !state.taskPermission?.enabled || Boolean(state.savingTaskPermission);
   actions.append(approve, button("拒绝提议", () => decide("reject")));
   node.append(actions);
   return node;
@@ -305,7 +392,7 @@ function retry(userId) {
 }
 async function refreshChat(id = state.current) {
   const value = await api("conversations/" + id + "/messages");
-  if (state.current !== id) return;
+  if (state.current !== id || state.turn) return;
   state.items = value.items;
   state.hasOlder = value.has_more;
   renderMessages();
@@ -369,6 +456,10 @@ async function waitForRelease() {
 }
 async function send(data) {
   if (state.turn || state.switchingConversation) return;
+  if (data.propose_task && (!state.taskPermission?.enabled || state.savingTaskPermission)) {
+    notice("请先在系统设置开启待办提议权限。", true);
+    return;
+  }
   if (!state.providers.some((item) => item.id === select.value && item.authorized)) {
     notice("请先在模型中心授权模型请求。", true);
     return;
@@ -431,6 +522,7 @@ async function send(data) {
     if (state.current) await run(async () => { await refreshChat(); await listConversations(); });
     else renderMessages();
     if (!ended && userId && state.items.at(-1)?.status !== "complete") retry(userId);
+    if (data.propose_task) void loadTaskPermission();
   }
 }
 $("#stop").onclick = () => { state.turn?.abort(); composerState(); };
@@ -768,7 +860,10 @@ function refreshVisibleReminders() {
 }
 window.setInterval(refreshVisibleReminders, 30000);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) updateNotificationPermission();
+  if (!document.hidden) {
+    updateNotificationPermission();
+    if (state.view === "chat" || state.view === "system") void loadTaskPermission(true);
+  }
   refreshVisibleReminders();
 });
 
@@ -837,13 +932,16 @@ function statusInfo(status) {
 async function loadSystem() {
   const form = $("#privacy");
   form.inert = true;
-  const [status, privacy] = await Promise.all([api("status"), api("privacy")]);
+  const [status, privacy] = await Promise.all([api("status"), api("privacy"), loadTaskPermission()]);
   statusInfo(status);
   $("#system-info").replaceChildren(element("h3", "ECO " + status.version),
     element("p", "本地服务在线 · " + status.active_conversations + " 个会话正在生成"),
     element("p", "数据目录：" + status.data_directory));
   fillForm(form, privacy);
   form.inert = false;
+  renderAudit(status.audit);
+}
+function renderAudit(audit) {
   const names = {
     "model.probe.ok":"模型连接成功", "model.saved":"保存模型", "model.default_changed":"切换默认模型",
     "personality.saved":"保存个性", "privacy.saved":"保存隐私", "memory.saved":"保存记忆",
@@ -857,8 +955,10 @@ async function loadSystem() {
     "task.reminder_notifications_queued":"后台提醒已排队",
     "tool.task_proposed":"收到待办提议", "tool.task_created":"确认并创建待办",
     "tool.task_rejected":"拒绝待办提议", "tool.proposal_blocked":"拦截无效工具提议",
+    "tool.task_permission_enabled":"开启待办提议权限", "tool.task_permission_disabled":"关闭待办提议权限",
+    "tool.task_proposals_revoked":"撤销待审批提议",
   };
-  records("#audit", status.audit.map((item) =>
+  records("#audit", audit.map((item) =>
     element("li", new Date(item.created_at).toLocaleString() + " · " + (names[item.event] || item.event))), "还没有操作记录。");
 }
 $("#privacy").onsubmit = (event) => {
@@ -880,6 +980,7 @@ async function loadExtensions() {
 
 setTheme();
 composerState();
+void loadTaskPermission();
 if (matchMedia("(max-width: 740px)").matches) $("#history").open = false;
 run(async () => {
   const [status, history] = await Promise.all([api("status"), listConversations(), loadModels(), loadPersonality(), loadDueReminders()]);
