@@ -98,6 +98,12 @@ class AppTests(unittest.TestCase):
         self.assertTrue(defaults["enabled"])
         self.assertFalse(defaults["quiet_enabled"])
         self.assertEqual(self.client.get("/api/tasks/reminders").json()["items"][0]["id"], reminder["id"])
+        sent = self.client.app.state.core.store.claim_due_notifications()
+        self.assertEqual([item["id"] for item in sent], [reminder["id"]])
+        self.assertEqual(self.client.app.state.core.store.claim_due_notifications(), [])
+        sent_task = next(item for item in self.client.get("/api/tasks").json()["items"]
+                         if item["id"] == reminder["id"])
+        self.assertIsNotNone(sent_task["notification_sent_at"])
         self.assertEqual(self.client.put("/api/tasks/reminders", json={
             "quiet_enabled": True, "quiet_start": "22:00", "quiet_end": "07:00",
         }).raise_for_status().json(), {
@@ -118,6 +124,7 @@ class AppTests(unittest.TestCase):
             "title": "检查提醒", "remind_at": "2001-01-01T09:00:00Z",
         }).raise_for_status().json()
         self.assertIsNone(edited_reminder["reminded_at"])
+        self.assertIsNone(edited_reminder["notification_sent_at"])
         self.assertEqual(self.client.get("/api/tasks/reminders").json()["items"][0]["id"], reminder["id"])
         self.client.patch(reminder_path + "/status", json={"completed": True}).raise_for_status()
         self.assertEqual(self.client.get("/api/tasks/reminders").json()["items"], [])
@@ -168,7 +175,7 @@ class AppTests(unittest.TestCase):
             with TestClient(create_app(directory), base_url="http://127.0.0.1",
                             headers={"X-ECO-Request": "1"}, client=("127.0.0.1", 40000)) as client:
                 columns = {row["name"] for row in client.app.state.core.store.rows("PRAGMA table_info(tasks)")}
-                self.assertTrue({"remind_at", "reminded_at"} <= columns)
+                self.assertTrue({"remind_at", "reminded_at", "notification_sent_at"} <= columns)
                 self.assertEqual(client.get("/api/tasks").status_code, 200)
                 self.assertFalse(client.get("/api/tasks/reminders").json()["enabled"])
 

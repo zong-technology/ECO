@@ -73,6 +73,23 @@ def mock_provider():
 
 def test_browser(browser, origin, provider_url, cancelled, artifacts):
     page = browser.new_page(viewport={"width": 1400, "height": 920}, timezone_id="UTC")
+    page.add_init_script("""
+        window.notificationTest = {permissionRequests:0, notifications:[]};
+        window.Notification = class {
+          static permission = "default";
+          static requestPermission() {
+            window.notificationTest.permissionRequests += 1;
+            this.permission = "granted";
+            return Promise.resolve(this.permission);
+          }
+          constructor(title, options) {
+            this.title = title;
+            this.options = options;
+            window.notificationTest.notifications.push({title, body:options.body, tag:options.tag});
+          }
+          close() {}
+        };
+    """)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("dialog", lambda dialog: dialog.accept())
@@ -94,6 +111,19 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     expect(open_tasks).to_contain_text("2032-09-24")
     reminder_panel = page.locator("#task-reminder-panel")
     expect(reminder_panel).to_contain_text("整理阅读笔记")
+    assert page.evaluate("notificationTest.permissionRequests") == 0
+    page.get_by_role("button", name="启用系统通知").click()
+    expect(page.get_by_role("status").filter(has_text="已授权")).to_be_visible()
+    page.evaluate("Object.defineProperty(document, 'hidden', {value:true, configurable:true})")
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and not page.evaluate(
+        "notificationTest.notifications.some(item => item.body === '整理阅读笔记')"
+    ):
+        page.wait_for_timeout(50)
+    assert page.evaluate("notificationTest.notifications.filter(item => item.body === '整理阅读笔记').length") == 1
+    page.wait_for_timeout(250)
+    assert page.evaluate("notificationTest.notifications.filter(item => item.body === '整理阅读笔记').length") == 1
+    page.evaluate("delete document.hidden; document.dispatchEvent(new Event('visibilitychange'))")
     reminder_toggle = page.get_by_label("启用本机待办提醒")
     reminder_toggle.uncheck()
     expect(reminder_panel).to_be_hidden()
@@ -478,7 +508,7 @@ def main():
     artifacts.mkdir(parents=True, exist_ok=True)
     upstream, cancelled = mock_provider()
     with tempfile.TemporaryDirectory() as directory, serve(upstream) as provider_url:
-        app = create_app(directory)
+        app = create_app(directory, reminder_interval=0.1)
         with serve(app) as origin, sync_playwright() as browser:
             use_chromium = os.environ.get("ECO_CHROMIUM") or shutil.which("chromium")
             chromium = browser.chromium.launch(executable_path=use_chromium)

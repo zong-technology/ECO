@@ -4,7 +4,7 @@ import {createReadAloud} from "./speech.js";
 const $ = (query) => document.querySelector(query);
 const views = {chat:"对话", tasks:"待办事项", memory:"记忆中心", models:"模型中心", personality:"个性设置", system:"系统设置", extensions:"扩展中心"};
 const kinds = {episode:"情景", fact:"事实", preference:"偏好", task:"任务", system:"系统"};
-const state = {view:"chat", providers:[], items:[], offset:0, reminderSettings:null};
+const state = {view:"chat", providers:[], items:[], offset:0, reminderSettings:null, reminderStreamRunning:false};
 const scroll = $("#chat-scroll");
 const reading = createReadAloud($("#reading-controls"), (message) => notice(message, true));
 const dictation = createDictation($("#dictation-controls"), $("#toggle-dictation"), {
@@ -524,7 +524,7 @@ async function loadDueReminders() {
   panel.hidden = !settings.enabled || !settings.items.length;
   if (quiet && settings.items.length) {
     records("#due-reminders", [element("p", `免打扰中，${settings.items.length} 条提醒会在时段结束后显示。`)]);
-    return;
+    return settings;
   }
   records("#due-reminders", settings.items.map((task) => card(
     task.title,
@@ -534,6 +534,7 @@ async function loadDueReminders() {
       await loadDueReminders();
     })],
   )), "");
+  return settings;
 }
 
 function quietHoursActive(settings) {
@@ -557,6 +558,79 @@ async function saveReminderSettings(changes, message) {
   notice(message);
 }
 
+function updateNotificationPermission() {
+  const button = $("#enable-system-notifications");
+  const status = $("#notification-permission");
+  if (!window.isSecureContext || !("Notification" in window)) {
+    button.hidden = true;
+    status.textContent = "当前浏览器不支持本机系统通知。";
+    return;
+  }
+  if (Notification.permission === "granted") {
+    button.hidden = true;
+    status.textContent = "已授权。ECO 服务运行期间，浏览器后台可显示到期提醒。";
+    listenForReminderEvents();
+  } else if (Notification.permission === "denied") {
+    button.hidden = true;
+    status.textContent = "浏览器已拒绝通知；可在浏览器站点权限中修改。";
+  } else {
+    button.hidden = false;
+    status.textContent = "默认关闭，点击后由浏览器请求通知权限。";
+  }
+}
+
+async function listenForReminderEvents() {
+  if (state.reminderStreamRunning || !("Notification" in window)
+      || Notification.permission !== "granted") return;
+  state.reminderStreamRunning = true;
+  while (Notification.permission === "granted") {
+    try {
+      const response = await fetch("/api/tasks/reminders/events", {
+        headers:{"X-ECO-Request":"1"}, cache:"no-store",
+      });
+      if (!response.ok || !response.body) throw new Error("提醒连接暂不可用");
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (Notification.permission === "granted") {
+        const {done, value} = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, {stream:true});
+        let boundary;
+        while ((boundary = buffer.search(/\r?\n\r?\n/u)) >= 0) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary).replace(/^\r?\n\r?\n/u, "");
+          const line = block.split(/\r?\n/u).find((item) => item.startsWith("data:"));
+          if (!line) continue;
+          const reminder = JSON.parse(line.slice(5).trim());
+          const settings = await loadDueReminders();
+          if (!settings.enabled || quietHoursActive(state.reminderSettings)
+              || !settings.items.some((item) => item.id === reminder.id) || !document.hidden) continue;
+          const notification = new Notification("ECO 待办提醒", {
+            body:reminder.title, tag:"eco-task-" + reminder.id,
+          });
+          notification.onclick = () => {
+            window.focus();
+            notification.close();
+            run(() => show("tasks"));
+          };
+        }
+      }
+    } catch (error) {
+      if (Notification.permission !== "granted") break;
+      await new Promise((resolve) => window.setTimeout(resolve, 3000));
+    }
+  }
+  state.reminderStreamRunning = false;
+}
+
+$("#enable-system-notifications").onclick = () => run(async () => {
+  const permission = await Notification.requestPermission();
+  updateNotificationPermission();
+  if (permission !== "granted") notice("系统通知未启用；ECO 页面内仍可查看到期提醒。");
+});
+updateNotificationPermission();
+
 $("#task-reminders-enabled").onchange = (event) => run(async () => {
   try {
     await saveReminderSettings({enabled:event.target.checked},
@@ -575,6 +649,7 @@ window.setInterval(() => {
   if (!document.hidden) loadDueReminders().catch(() => {});
 }, 30000);
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) updateNotificationPermission();
   if (!document.hidden) loadDueReminders().catch(() => {});
 });
 
@@ -643,6 +718,7 @@ async function loadSystem() {
     "task.reopened":"重开待办", "task.deleted":"删除待办",
     "task.reminders_enabled":"开启本机提醒", "task.reminders_paused":"暂停本机提醒",
     "task.reminder_acknowledged":"确认待办提醒", "task.quiet_hours_updated":"更新免打扰时段",
+    "task.reminder_notifications_queued":"后台提醒已排队",
   };
   records("#audit", status.audit.map((item) =>
     element("li", new Date(item.created_at).toLocaleString() + " · " + (names[item.event] || item.event))), "还没有操作记录。");

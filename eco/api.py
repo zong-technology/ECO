@@ -1,5 +1,6 @@
+import asyncio
 import json
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager, suppress
 from pathlib import Path
 from uuid import uuid4
 
@@ -15,6 +16,7 @@ from .core import Core
 from .integrations import extensions
 from .memory import Kind, Memory, MemoryConflict
 from .models import GatewayError
+from .reminders import ReminderHub, run_reminder_scheduler
 from .security import browser_allowed, is_loopback
 from .settings import ChatInput, Personality, Privacy, Provider, ReminderSettings, TaskDetails, TaskStatus
 from .store import Store, data_directory
@@ -51,11 +53,27 @@ class LocalBoundary:
         await self.app(scope, receive, secure_send)
 
 
-def create_app(directory=None, transport=None):
+def create_app(directory=None, transport=None, reminder_interval=30):
     store = Store(Path(directory) if directory is not None else data_directory())
     core = Core(store, transport)
-    app = FastAPI(title="ECO", version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
+    reminder_hub = ReminderHub()
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        scheduler = asyncio.create_task(
+            run_reminder_scheduler(store, reminder_hub, reminder_interval)
+        )
+        try:
+            yield
+        finally:
+            scheduler.cancel()
+            with suppress(asyncio.CancelledError):
+                await scheduler
+
+    app = FastAPI(title="ECO", version=VERSION, docs_url=None, redoc_url=None,
+                  openapi_url=None, lifespan=lifespan)
     app.state.core = core
+    app.state.reminder_events = reminder_hub
     app.add_middleware(LocalBoundary)
     app.mount("/assets", StaticFiles(directory=WEB), name="assets")
 
@@ -246,6 +264,25 @@ def create_app(directory=None, transport=None):
         if any(previous[key] != updated[key] for key in ("quiet_enabled", "quiet_start", "quiet_end")):
             store.audit("task.quiet_hours_updated")
         return updated
+
+    @app.get("/api/tasks/reminders/events")
+    async def reminder_events(request: Request):
+        async def response_events():
+            queue = reminder_hub.subscribe()
+            try:
+                yield "retry: 5000\n\n"
+                while not await request.is_disconnected():
+                    try:
+                        reminder = await asyncio.wait_for(queue.get(), timeout=15)
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+                        continue
+                    yield "event: reminder\ndata: " + json.dumps(reminder, ensure_ascii=False) + "\n\n"
+            finally:
+                reminder_hub.unsubscribe(queue)
+
+        return StreamingResponse(response_events(), media_type="text/event-stream",
+                                 headers={"X-Accel-Buffering": "no"})
 
     @app.post("/api/tasks/{task_id}/reminder/ack", status_code=204)
     async def acknowledge_reminder(task_id: str):

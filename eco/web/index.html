@@ -90,7 +90,12 @@
     <section id="view-tasks" class="page" hidden aria-label="待办事项">
       <button id="add-task" class="primary">＋ 新建待办</button>
       <label class="check"><input id="task-reminders-enabled" type="checkbox">启用本机待办提醒</label>
-      <p class="muted">提醒只会在 ECO 页面打开时显示，不会在后台运行。</p>
+      <p class="muted">ECO 服务运行时会在后台检查提醒。系统通知需由当前浏览器明确授权。</p>
+      <div class="notification-preference">
+        <button id="enable-system-notifications" class="quiet" type="button">启用系统通知</button>
+        <span id="notification-permission" role="status"></span>
+      </div>
+      <small class="notification-disclosure">系统通知会显示待办标题，锁屏时可能可见；可在浏览器站点权限中撤销。</small>
       <form id="quiet-hours" class="panel form-grid">
         <h3 class="wide">免打扰时段</h3>
         <label class="check wide"><input name="quiet_enabled" type="checkbox">启用免打扰</label>

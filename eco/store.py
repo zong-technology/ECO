@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+from .reminders import quiet_hours_active
 from .security import Vault
 
 
@@ -65,11 +66,11 @@ class Store:
                 CREATE TABLE IF NOT EXISTS tasks (
                     id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL,
                     due_on TEXT, completed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-                    remind_at TEXT, reminded_at TEXT
+                    remind_at TEXT, reminded_at TEXT, notification_sent_at TEXT
                 );
             """)
             task_columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
-            for column in ("remind_at", "reminded_at"):
+            for column in ("remind_at", "reminded_at", "notification_sent_at"):
                 if column not in task_columns:
                     connection.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
             connection.execute(
@@ -194,6 +195,7 @@ class Store:
         return self._write_task(
             """UPDATE tasks SET title=:title, notes=:notes, due_on=:due_on,
                    reminded_at=CASE WHEN remind_at IS :remind_at THEN reminded_at ELSE NULL END,
+                   notification_sent_at=CASE WHEN remind_at IS :remind_at THEN notification_sent_at ELSE NULL END,
                    remind_at=:remind_at, updated_at=:timestamp
                WHERE id=:id RETURNING *""",
             {**details, "id": task_id}, "task.updated",
@@ -204,7 +206,8 @@ class Store:
             """UPDATE tasks SET
                    updated_at=CASE WHEN (completed_at IS NOT NULL) = :completed THEN updated_at ELSE :timestamp END,
                    completed_at=CASE WHEN :completed THEN COALESCE(completed_at, :timestamp) ELSE NULL END,
-                   reminded_at=CASE WHEN :completed THEN reminded_at ELSE NULL END
+                   reminded_at=CASE WHEN :completed THEN reminded_at ELSE NULL END,
+                   notification_sent_at=CASE WHEN :completed THEN notification_sent_at ELSE NULL END
                WHERE id=:id RETURNING *""",
             {"id": task_id, "completed": completed}, "task.completed" if completed else "task.reopened",
         )
@@ -228,6 +231,46 @@ class Store:
 
     def reminders_enabled(self):
         return self.reminder_settings()["enabled"]
+
+    def claim_due_notifications(self):
+        timestamp = now()
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            settings = connection.execute(
+                "SELECT value FROM settings WHERE name='task_reminder_settings'"
+            ).fetchone()
+            if settings:
+                reminder_settings = json.loads(settings["value"])
+            else:
+                enabled = connection.execute(
+                    "SELECT value FROM settings WHERE name='task_reminders_enabled'"
+                ).fetchone()
+                reminder_settings = {
+                    "enabled": json.loads(enabled["value"]) if enabled else True,
+                    "quiet_enabled": False, "quiet_start": "22:00:00", "quiet_end": "07:00:00",
+                }
+            if not reminder_settings["enabled"] or quiet_hours_active(reminder_settings):
+                return []
+            rows = connection.execute(
+                """SELECT * FROM tasks WHERE completed_at IS NULL AND reminded_at IS NULL
+                   AND notification_sent_at IS NULL AND remind_at IS NOT NULL AND remind_at<=?
+                   ORDER BY remind_at, created_at""",
+                (timestamp,),
+            ).fetchall()
+            claimed = []
+            for row in rows:
+                cursor = connection.execute(
+                    """UPDATE tasks SET notification_sent_at=? WHERE id=?
+                       AND notification_sent_at IS NULL AND reminded_at IS NULL
+                       AND completed_at IS NULL""",
+                    (timestamp, row["id"]),
+                )
+                if cursor.rowcount:
+                    claimed.append(dict(row))
+            if claimed:
+                connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)",
+                                   ("task.reminder_notifications_queued", timestamp))
+            return claimed
 
     def due_reminders(self):
         if not self.reminders_enabled():
