@@ -334,7 +334,21 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     mobile.get_by_role("button", name="切换深浅主题").click()
     expect(mobile.locator("html")).to_have_attribute("data-theme", "light")
     assert mobile.evaluate("document.documentElement.scrollWidth") <= 390
-    mobile.get_by_role("button", name="新建会话").click()
+    creation = []
+
+    def hold_conversation_creation(route):
+        if route.request.method == "POST":
+            creation.append(route)
+        else:
+            route.continue_()
+
+    mobile.route("**/api/conversations", hold_conversation_creation)
+    with mobile.expect_request(lambda request: request.method == "POST" and request.url.endswith("/api/conversations")):
+        mobile.get_by_role("button", name="新建会话").click()
+    expect(mobile.locator("#send")).to_be_disabled()
+    creation[0].continue_()
+    expect(mobile.locator("#send")).to_be_enabled()
+    mobile.unroute("**/api/conversations", hold_conversation_creation)
     mobile.locator("#chat-input").fill("帮我整理今天的计划。")
     mobile.locator("#send").click()
     expect(mobile.locator(".message.assistant p").last).to_contain_text("回顾进度")

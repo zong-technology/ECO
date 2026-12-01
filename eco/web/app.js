@@ -118,12 +118,13 @@ proposeTask.checked = false;
 function composerState() {
   const provider = state.providers.find((item) => item.id === select.value);
   const ready = Boolean(provider?.authorized);
-  proposeTask.disabled = Boolean(state.turn) || !ready;
-  $("#send").disabled = Boolean(state.turn) || !ready;
+  const busy = Boolean(state.turn || state.switchingConversation);
+  proposeTask.disabled = busy || !ready;
+  $("#send").disabled = busy || !ready;
   $("#stop").hidden = !state.turn;
   $("#stop").disabled = Boolean(state.turn?.signal.aborted);
-  select.disabled = Boolean(state.turn) || !state.providers.length;
-  $("#new-chat").disabled = Boolean(state.turn);
+  select.disabled = busy || !state.providers.length;
+  $("#new-chat").disabled = busy;
   $("#connect-prompt").hidden = ready;
   $("#connect-prompt button").textContent = provider ? "授权模型请求" : "配置聊天模型";
   $("#suggestions").hidden = !ready;
@@ -314,24 +315,31 @@ async function refreshChat(id = state.current) {
 }
 async function openConversation(id) {
   if (state.turn) { notice("请先停止或等待当前回答。"); return; }
-  if (id !== state.current) {
-    dictation.close();
-    reading.stop();
-    proposeTask.checked = false;
+  if (state.switchingConversation) return;
+  state.switchingConversation = true;
+  composerState();
+  try {
+    const isNew = !id;
+    if (isNew) id = (await api("conversations", "POST")).id;
+    if (id !== state.current) {
+      dictation.close();
+      reading.stop();
+      proposeTask.checked = false;
+    }
+    await show("chat");
+    state.current = id;
+    localStorage.setItem("eco-conversation", id);
+    $("#chat-feedback").replaceChildren();
+    if (isNew) $("#chat-input").value = "";
+    await refreshChat(id);
+    await listConversations();
+    if (isNew) $("#chat-input").focus();
+  } finally {
+    state.switchingConversation = false;
+    composerState();
   }
-  await show("chat");
-  state.current = id;
-  localStorage.setItem("eco-conversation", id);
-  $("#chat-feedback").replaceChildren();
-  await refreshChat(id);
-  await listConversations();
 }
-$("#new-chat").onclick = () => run(async () => {
-  const item = await api("conversations", "POST");
-  await openConversation(item.id);
-  $("#chat-input").value = "";
-  $("#chat-input").focus();
-});
+$("#new-chat").onclick = () => run(() => openConversation());
 $("#older").onclick = () => run(async () => {
   const id = state.current;
   const distance = scroll.scrollHeight - scroll.scrollTop;
@@ -360,7 +368,7 @@ async function waitForRelease() {
   }
 }
 async function send(data) {
-  if (state.turn) return;
+  if (state.turn || state.switchingConversation) return;
   if (!state.providers.some((item) => item.id === select.value && item.authorized)) {
     notice("请先在模型中心授权模型请求。", true);
     return;
@@ -878,5 +886,7 @@ run(async () => {
   statusInfo(status);
   const previous = localStorage.getItem("eco-conversation");
   const first = history.find((item) => item.id === previous) || history[0];
-  if (first && state.view === "chat" && !state.current && !state.turn) await openConversation(first.id);
+  if (first && state.view === "chat" && !state.current && !state.turn && !state.switchingConversation) {
+    await openConversation(first.id);
+  }
 });
