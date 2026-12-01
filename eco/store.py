@@ -22,6 +22,11 @@ def data_directory() -> Path:
     return Path(os.getenv("ECO_DATA_DIR") or default).expanduser().resolve()
 
 
+class ProposalDecided(Exception):
+    def __init__(self, proposal):
+        self.proposal = proposal
+
+
 class Store:
     def __init__(self, directory: Path):
         self.directory = directory
@@ -67,6 +72,13 @@ class Store:
                     id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL,
                     due_on TEXT, completed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
                     remind_at TEXT, reminded_at TEXT, notification_sent_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS task_proposals (
+                    id TEXT PRIMARY KEY,
+                    message_id INTEGER NOT NULL UNIQUE REFERENCES messages(id),
+                    details TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK (status IN ('awaiting_approval', 'succeeded', 'cancelled')),
+                    task_id TEXT, decided_at TEXT
                 );
             """)
             task_columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
@@ -142,28 +154,38 @@ class Store:
         return self.rows("SELECT * FROM conversations ORDER BY updated_at DESC, rowid DESC")
 
     def messages(self, conversation_id, before=None, limit=100, context=False):
-        condition = " AND status='complete'" if context else ""
-        return list(reversed(self.rows(
+        condition = " AND status='complete' AND content<>''" if context else ""
+        items = list(reversed(self.rows(
             f"""SELECT id, role, content, status, created_at FROM messages
                 WHERE conversation_id=? AND (? IS NULL OR id < ?){condition}
                 ORDER BY id DESC LIMIT ?""",
             (conversation_id, before, before, limit),
         )))
+        if not context and items:
+            by_id = {item["id"]: item for item in items}
+            placeholders = ",".join("?" for _ in by_id)
+            for row in self.rows(
+                f"SELECT * FROM task_proposals WHERE message_id IN ({placeholders})", tuple(by_id),
+            ):
+                by_id[row["message_id"]]["task_proposal"] = self._task_proposal_view(row)
+        return items
 
     def append_message(self, conversation_id, role, content, status="complete"):
         with self.connect() as connection:
-            timestamp = now()
-            cursor = connection.execute(
-                "INSERT INTO messages(conversation_id, role, content, status, created_at) VALUES (?, ?, ?, ?, ?)",
-                (conversation_id, role, content, status, timestamp),
-            )
-            title = " ".join(content.split())[:44] if role == "user" else None
-            connection.execute(
-                """UPDATE conversations SET updated_at=?,
-                   title=CASE WHEN title='新会话' THEN COALESCE(?,title) ELSE title END WHERE id=?""",
-                (timestamp, title, conversation_id),
-            )
-            return cursor.lastrowid
+            return self._append_message(connection, conversation_id, role, content, status, now())
+
+    def _append_message(self, connection, conversation_id, role, content, status, timestamp):
+        cursor = connection.execute(
+            "INSERT INTO messages(conversation_id, role, content, status, created_at) VALUES (?, ?, ?, ?, ?)",
+            (conversation_id, role, content, status, timestamp),
+        )
+        title = " ".join(content.split())[:44] if role == "user" else None
+        connection.execute(
+            """UPDATE conversations SET updated_at=?,
+               title=CASE WHEN title='新会话' THEN COALESCE(?,title) ELSE title END WHERE id=?""",
+            (timestamp, title, conversation_id),
+        )
+        return cursor.lastrowid
 
     def record_usage(self, provider_id, model, usage, status):
         with self.connect() as connection:
@@ -185,11 +207,67 @@ class Store:
         """)
 
     def create_task(self, details):
-        return self._write_task(
+        with self.connect() as connection:
+            timestamp = now()
+            item = self._insert_task(connection, details, timestamp)
+            connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", ("task.created", timestamp))
+            return item
+
+    def _insert_task(self, connection, details, timestamp):
+        with closing(connection.execute(
             """INSERT INTO tasks(id, title, notes, due_on, created_at, updated_at, remind_at)
                VALUES (:id, :title, :notes, :due_on, :timestamp, :timestamp, :remind_at) RETURNING *""",
-            {**details, "id": uuid4().hex}, "task.created",
-        )
+            {**details, "id": uuid4().hex, "timestamp": timestamp},
+        )) as cursor:
+            return dict(cursor.fetchone())
+
+    @staticmethod
+    def _task_proposal_view(row):
+        return {
+            "id": row["id"], "status": row["status"], "details": json.loads(row["details"]),
+            "task_id": row["task_id"], "decided_at": row["decided_at"],
+        }
+
+    def propose_task(self, conversation_id, details):
+        proposal_id, timestamp = uuid4().hex, now()
+        with self.connect() as connection:
+            message_id = self._append_message(connection, conversation_id, "assistant", "", "complete", timestamp)
+            connection.execute(
+                """INSERT INTO task_proposals(id, message_id, details, status)
+                   VALUES (?, ?, ?, 'awaiting_approval')""",
+                (proposal_id, message_id, json.dumps(details, ensure_ascii=False)),
+            )
+            connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", ("tool.task_proposed", timestamp))
+        return proposal_id
+
+    def decide_task_proposal(self, conversation_id, proposal_id, action):
+        target = {"approve": "succeeded", "reject": "cancelled"}[action]
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT p.* FROM task_proposals p JOIN messages m ON m.id=p.message_id
+                   WHERE p.id=? AND m.conversation_id=?""",
+                (proposal_id, conversation_id),
+            ).fetchone()
+            if row is None:
+                raise LookupError("待办提议不存在")
+            proposal = self._task_proposal_view(row)
+            if proposal["status"] == target:
+                return proposal
+            if proposal["status"] != "awaiting_approval":
+                raise ProposalDecided(proposal)
+
+            timestamp = now()
+            task_id = None
+            if target == "succeeded":
+                task_id = self._insert_task(connection, proposal["details"], timestamp)["id"]
+            connection.execute(
+                "UPDATE task_proposals SET status=?, task_id=?, decided_at=? WHERE id=?",
+                (target, task_id, timestamp, proposal_id),
+            )
+            event = "tool.task_created" if task_id else "tool.task_rejected"
+            connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", (event, timestamp))
+            return {**proposal, "status": target, "task_id": task_id, "decided_at": timestamp}
 
     def update_task(self, task_id, details):
         return self._write_task(

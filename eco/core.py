@@ -1,12 +1,14 @@
 import asyncio
+import json
 import logging
 from contextlib import aclosing
 from dataclasses import dataclass
 
-from .context import build_context
+from .context import build_context, estimate
 from .memory import DIRECT, SENSITIVITY, MemoryConflict, MemoryEngine, candidate
-from .models import GatewayError, OpenAICompatible
+from .models import GatewayError, InvalidToolCall, OpenAICompatible
 from .settings import Personality, Privacy
+from .tools import CREATE_TASK_SPEC, validate_task_call
 
 logger = logging.getLogger("eco")
 
@@ -22,6 +24,7 @@ class Turn:
     text: str
     retry_id: int | None
     privacy: Privacy
+    propose_task: bool
 
 
 class Core:
@@ -47,9 +50,9 @@ class Core:
             raise PermissionError("请先在模型中心授权向所配置的 API 发送请求")
         return config, key
 
-    def messages_for(self, config, key, messages, *, probe=False):
+    def messages_for(self, config, key, messages, *, probe=False, tool=None):
         return self.adapters["openai-compatible"].generate(
-            config, key, messages, transport=self.transport, probe=probe,
+            config, key, messages, transport=self.transport, probe=probe, tool=tool,
         )
 
     async def probe(self, provider_id):
@@ -89,11 +92,15 @@ class Core:
             if not SENSITIVITY.search(item["content"]) and (len(key) < 8 or key not in item["content"])
         ]
         memories = self.memory.related(text) if privacy.memory_enabled and privacy.share_memory else []
+        budget = config["context_budget"] - config["max_output"]
+        if request.propose_task:
+            budget -= estimate(json.dumps(CREATE_TASK_SPEC, ensure_ascii=False))
         messages, used_ids = build_context(
-            self.personality(), text, history, memories, config["context_budget"] - config["max_output"],
+            self.personality(), text, history, memories, budget,
         )
         self.active.add(conversation_id)
-        return Turn(conversation_id, provider_id, config, key, messages, used_ids, text, request.retry_id, privacy)
+        return Turn(conversation_id, provider_id, config, key, messages, used_ids, text,
+                    request.retry_id, privacy, request.propose_task)
 
     def memory_event(self, turn):
         if turn.retry_id or not turn.privacy.memory_enabled:
@@ -121,6 +128,8 @@ class Core:
         status = "stopped"
         error = None
         user_id = turn.retry_id
+        proposal = None
+        proposal_id = None
         try:
             if user_id is None:
                 user_id = self.store.append_message(turn.conversation_id, "user", turn.text)
@@ -128,21 +137,36 @@ class Core:
             memory_event = self.memory_event(turn)
             if memory_event:
                 yield memory_event
-            async with aclosing(self.messages_for(turn.config, turn.key, turn.messages)) as stream:
+            async with aclosing(self.messages_for(
+                turn.config, turn.key, turn.messages, tool=CREATE_TASK_SPEC if turn.propose_task else None,
+            )) as stream:
                 async for event in stream:
                     if event.usage is not None:
                         usage = event.usage
+                    if event.call is not None:
+                        proposal = validate_task_call(event.call, turn.key)
                     if event.text:
                         characters += len(event.text)
                         if characters > 150_000:
                             raise GatewayError("模型输出超出本地保存上限")
                         chunks.append(event.text)
-                        yield {"type": "delta", "text": event.text}
-            if not "".join(chunks).strip():
-                raise GatewayError("模型没有返回可显示的文本")
+                        if not turn.propose_task:
+                            yield {"type": "delta", "text": event.text}
+            if proposal is None:
+                text = "".join(chunks)
+                if not text.strip():
+                    raise GatewayError("模型没有返回可显示的文本")
+                if turn.propose_task:
+                    # A reply with a tool proposal may claim it already ran. Display only ECO's review card.
+                    yield {"type": "delta", "text": text}
+            else:
+                proposal_id = self.store.propose_task(turn.conversation_id, proposal)
             status = "complete"
         except asyncio.CancelledError:
             raise
+        except InvalidToolCall as failure:
+            status, error = "failed", str(failure)
+            self.store.audit("tool.proposal_blocked")
         except GatewayError as failure:
             status, error = "failed", str(failure)
         except Exception as failure:
@@ -150,13 +174,17 @@ class Core:
             logger.error("chat processing failed (%s)", type(failure).__name__)
         finally:
             try:
-                if chunks or status == "failed":
-                    self.store.append_message(turn.conversation_id, "assistant", "".join(chunks), status)
+                if proposal_id is None:
+                    text = "".join(chunks) if not turn.propose_task or status == "complete" else ""
+                    if text or status == "failed":
+                        self.store.append_message(turn.conversation_id, "assistant", text, status)
                 self.store.record_usage(turn.provider_id, turn.config["model"], usage, status)
             finally:
                 self.active.discard(turn.conversation_id)
         if error:
             yield {"type": "error", "message": error, "user_id": user_id}
+        if proposal_id is not None:
+            yield {"type": "task_proposed", "proposal_id": proposal_id, "status": "awaiting_approval"}
         yield {
             "type": "done", "status": status, "input_tokens": usage[0], "output_tokens": usage[1],
         }

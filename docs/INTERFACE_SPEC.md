@@ -79,13 +79,25 @@ ECO 负责需求理解、记忆、决策及任务调度。DeskBox 负责专业�
 | 模型供应商适配 | 接受模型与参数配置，返回推理结果、用量和错误，凭证由安全存储提供 | P1 |
 | 记忆管理与检索 | 支持检索、查看、修改、删除和导出，记录来源、时间及可信度 | P2 |
 | 语音供应商适配 | 支持实时输入输出、打断及恢复，交互层可切换到文字。Alpha 提供浏览器侧本机朗读和单次语音草稿 | P3 |
-| 工具注册与调用 | 描述能力、输入输出及错误，执行前检查授权和必要确认 | P4 |
+| 工具注册与调用 | 描述能力、输入输出及错误，执行前检查授权和必要确认。Alpha 本机已接入新增待办的提议与审批 | P4 |
 
 ## 10. 已有接口与协议差异
 
 ECO Alpha 采用 Python 3.12、FastAPI 与 SQLite。本机 UI 使用 ECO 自身的 HTTP API 及 NDJSON 流。Alpha 未暴露 DeskBox 端点，不绑定共享协议传输和认证方式。
 
 本机待办使用 `GET/POST /api/tasks`、`PUT/DELETE /api/tasks/{id}` 和 `PATCH /api/tasks/{id}/status`。其中完成时间记录用户的手动标记，DeskBox 任务仍遵循本协议的状态与结果约定。
+
+### ECO 本机对话工具
+
+以下接口供 ECO 同源界面使用。共享协议仍按双方评审流程确定。
+
+| 接口 | 行为 |
+| --- | --- |
+| `POST /api/conversations/{id}/chat` | 可选的 `propose_task: true` 仅对新消息生效。通过校验并保存后，NDJSON 产生 `task_proposed` 事件，含 `proposal_id` 和 `awaiting_approval` 状态 |
+| `GET /api/conversations/{id}/messages` | 相关消息带 `task_proposal`，含 `id`、`details`、`status`、`task_id` 和 `decided_at`。`details` 使用本机待办输入结构 |
+| `PUT /api/conversations/{id}/task-proposals/{proposal_id}` | 请求体为 `{"action":"approve"}` 或 `{"action":"reject"}`。审批使用原提议参数，成功创建后返回 `succeeded` 和待办标识，拒绝后返回 `cancelled`。重复决定返回原结果，反向决定返回 `409` 及当前提议，找不到会话对应的提议返回 `404` |
+
+### DeskBox 现状
 
 DeskBox 静态核对基于 `main` 的 `bc9f0ed`。桌面端使用 C# WinForms 和 .NET Framework 4.8，另有 TypeScript Cloudflare Worker。
 

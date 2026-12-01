@@ -18,8 +18,8 @@ from .memory import Kind, Memory, MemoryConflict
 from .models import GatewayError
 from .reminders import ReminderHub, run_reminder_scheduler
 from .security import browser_allowed, is_loopback
-from .settings import ChatInput, Personality, Privacy, Provider, ReminderSettings, TaskDetails, TaskStatus
-from .store import Store, data_directory
+from .settings import ChatInput, Personality, Privacy, Provider, ReminderSettings, TaskDetails, TaskStatus, ToolDecision
+from .store import ProposalDecided, Store, data_directory
 
 WEB = Path(__file__).with_name("web")
 
@@ -192,6 +192,13 @@ def create_app(directory=None, transport=None, reminder_interval=30):
             headers={"X-Accel-Buffering": "no"},
             background=BackgroundTask(core.active.discard, conversation_id),
         )
+
+    @app.put("/api/conversations/{conversation_id}/task-proposals/{proposal_id}")
+    async def decide_task_proposal(conversation_id: str, proposal_id: str, payload: ToolDecision):
+        try:
+            return store.decide_task_proposal(conversation_id, proposal_id, payload.action)
+        except ProposalDecided as conflict:
+            return JSONResponse({"detail": "此待办提议已有决定", "proposal": conflict.proposal}, status_code=409)
 
     @app.get("/api/personality")
     async def personality():

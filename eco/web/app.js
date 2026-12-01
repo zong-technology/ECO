@@ -113,9 +113,12 @@ for (const node of document.querySelectorAll("button[data-prompt]")) node.onclic
 };
 
 const select = $("#chat-provider");
+const proposeTask = $("#chat-propose-task");
+proposeTask.checked = false;
 function composerState() {
   const provider = state.providers.find((item) => item.id === select.value);
   const ready = Boolean(provider?.authorized);
+  proposeTask.disabled = Boolean(state.turn) || !ready;
   $("#send").disabled = Boolean(state.turn) || !ready;
   $("#stop").hidden = !state.turn;
   $("#stop").disabled = Boolean(state.turn?.signal.aborted);
@@ -126,7 +129,11 @@ function composerState() {
   $("#suggestions").hidden = !ready;
   $("#chat-rule").textContent = ready ? "请求将发往 " + provider.name + "，对话保存在本机" : "对话保存在本机";
 }
-select.onchange = () => { state.model = select.value; composerState(); };
+select.onchange = () => {
+  state.model = select.value;
+  proposeTask.checked = false;
+  composerState();
+};
 
 function card(title, description, actions = []) {
   const node = element("article", undefined, "record");
@@ -211,6 +218,53 @@ async function listConversations() {
   return items;
 }
 function scrollBottom() { scroll.scrollTop = scroll.scrollHeight; }
+
+function taskProposalCard(proposal, conversation) {
+  const node = element("section", undefined, "task-proposal");
+  const descriptions = {
+    awaiting_approval:"等待确认。确认后会创建这条本机待办。",
+    succeeded:"已创建待办",
+    cancelled:"已拒绝提议",
+  };
+  const heading = element("h3", "新增本机待办");
+  heading.id = "proposal-" + proposal.id;
+  node.setAttribute("aria-labelledby", heading.id);
+  const details = element("dl");
+  const {title, notes, due_on, remind_at} = proposal.details;
+  const reminder = remind_at ? new Date(remind_at).toLocaleString(undefined, {dateStyle:"short", timeStyle:"long"}) : "未设置";
+  for (const [label, value] of [["标题", title], ["备注", notes || "无"], ["截止日期", due_on || "未设置"], ["提醒时间", reminder]]) {
+    details.append(element("dt", label), element("dd", value));
+  }
+  node.append(heading, details, element("div", descriptions[proposal.status]));
+  if (proposal.status !== "awaiting_approval") return node;
+
+  const actions = element("div", undefined, "record-actions");
+  function replace(next) {
+    if (state.current !== conversation) return;
+    const message = state.items.find((item) => item.task_proposal?.id === next.id);
+    if (message) message.task_proposal = next;
+    document.getElementById(heading.id)?.closest(".task-proposal")?.replaceWith(taskProposalCard(next, conversation));
+  }
+  async function decide(action) {
+    for (const control of actions.children) control.disabled = true;
+    try {
+      const next = await api(`conversations/${conversation}/task-proposals/${proposal.id}`, "PUT", {action});
+      replace(next);
+      notice(descriptions[next.status] + "。");
+    } catch (error) {
+      if (error.status === 409 && error.payload.proposal) replace(error.payload.proposal);
+      throw error;
+    } finally {
+      for (const control of actions.children) control.disabled = false;
+    }
+  }
+  const approve = button("确认创建", () => decide("approve"));
+  approve.className = "primary";
+  actions.append(approve, button("拒绝提议", () => decide("reject")));
+  node.append(actions);
+  return node;
+}
+
 function bubble(message) {
   const node = element("article", undefined, "message " + message.role);
   const head = element("div", message.role === "user" ? "你" : state.personality?.name || "ECO", "message-head");
@@ -231,6 +285,7 @@ function bubble(message) {
   } else {
     node.append(head);
   }
+  if (message.task_proposal) node.append(taskProposalCard(message.task_proposal, state.current));
   if (message.status === "stopped") node.append(element("small", "已停止"));
   if (message.status === "failed") node.append(element("small", "生成未完成"));
   return node;
@@ -262,6 +317,7 @@ async function openConversation(id) {
   if (id !== state.current) {
     dictation.close();
     reading.stop();
+    proposeTask.checked = false;
   }
   await show("chat");
   state.current = id;
@@ -310,6 +366,7 @@ async function send(data) {
     return;
   }
   dictation.close();
+  proposeTask.checked = false;
   const turn = new AbortController();
   state.turn = turn;
   composerState();
@@ -347,6 +404,7 @@ async function send(data) {
       }
       if (event.type === "memory_saved") $("#chat-feedback").append(element("p", event.created ? "已保存到记忆中心。" : "此记忆已存在。"));
       if (event.type === "memory_candidate") $("#chat-feedback").append(button("审核并保存记忆", () => openMemory(event.memory)));
+      if (event.type === "task_proposed") body.textContent = "待办已准备，等待确认。";
       if (event.type === "error") notice(event.message, true);
       if (event.type === "done") ended = true;
     });
@@ -371,7 +429,7 @@ $("#stop").onclick = () => { state.turn?.abort(); composerState(); };
 $("#composer").onsubmit = (event) => {
   event.preventDefault();
   const text = $("#chat-input").value.trim();
-  if (text) run(() => send({text}));
+  if (text) run(() => send({text, propose_task:proposeTask.checked}));
 };
 $("#chat-input").onkeydown = (event) => {
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) {
@@ -719,6 +777,8 @@ async function loadSystem() {
     "task.reminders_enabled":"开启本机提醒", "task.reminders_paused":"暂停本机提醒",
     "task.reminder_acknowledged":"确认待办提醒", "task.quiet_hours_updated":"更新免打扰时段",
     "task.reminder_notifications_queued":"后台提醒已排队",
+    "tool.task_proposed":"收到待办提议", "tool.task_created":"确认并创建待办",
+    "tool.task_rejected":"拒绝待办提议", "tool.proposal_blocked":"拦截无效工具提议",
   };
   records("#audit", status.audit.map((item) =>
     element("li", new Date(item.created_at).toLocaleString() + " · " + (names[item.event] || item.event))), "还没有操作记录。");

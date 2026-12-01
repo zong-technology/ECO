@@ -79,6 +79,11 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .message p { white-space: pre-wrap; border: 1px solid var(--line); background: var(--panel); border-radius: 12px; padding: 12px 15px; overflow-wrap: anywhere; }
 .message.user p { background: var(--tint); }
 .message small { padding: 4px 2px; display: block; }
+.task-proposal { padding: 12px 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.task-proposal h3 { font-size: 15px; }
+.task-proposal dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 5px 12px; margin: 10px 0; }
+.task-proposal dt, .proposal-option { color: var(--muted); font-size: 13px; }
+.task-proposal dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .load-older { align-self: center; margin-bottom: 15px; }
 .chat-feedback { color: var(--muted); margin-top: 11px; }
 .chat-feedback button { margin: 5px 6px 5px 0; }

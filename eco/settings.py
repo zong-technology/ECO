@@ -30,6 +30,10 @@ class TaskStatus(Input):
     completed: StrictBool
 
 
+class ToolDecision(Input):
+    action: Literal["approve", "reject"]
+
+
 class ReminderSettings(Input):
     enabled: StrictBool = True
     quiet_enabled: StrictBool = False
@@ -106,9 +110,12 @@ class ChatInput(Input):
     text: str | None = Field(default=None, min_length=1, max_length=16000)
     retry_id: int | None = Field(default=None, ge=1)
     provider_id: str | None = Field(default=None, max_length=32)
+    propose_task: StrictBool = False
 
     @model_validator(mode="after")
     def one_action(self):
         if (self.text is None) == (self.retry_id is None):
             raise ValueError("请输入消息或指定重试消息")
+        if self.retry_id is not None and self.propose_task:
+            raise ValueError("请发送一条新消息以提议待办")
         return self

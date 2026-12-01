@@ -2,6 +2,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,6 +31,7 @@ class AppTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.requests = []
         self.mode = "ok"
+        self.tool_calls = None
         self.transport = httpx.MockTransport(self.upstream)
         self.client = self.new_client()
 
@@ -48,6 +50,25 @@ class AppTests(unittest.TestCase):
             return httpx.Response(302, headers={"location": "https://other.example"})
         if self.mode == "timeout":
             raise httpx.ReadTimeout("secret response", request=request)
+        if self.mode == "reject-tools" and payload.get("tools"):
+            return httpx.Response(400)
+        if self.tool_calls is not None:
+            if not payload["stream"]:
+                return httpx.Response(200, json={"choices": [{
+                    "message": {"content": None, "tool_calls": self.tool_calls}, "finish_reason": "tool_calls",
+                }]})
+            frames = [{"choices": [{"delta": {"content": "供应商文本声称已创建。"}}]}]
+            for index, call in enumerate(self.tool_calls):
+                function = call["function"]
+                arguments = function["arguments"]
+                first = {"index": index, "type": "function", "function": {
+                    "name": function["name"], "arguments": arguments[:12],
+                }}
+                rest = {"index": index, "function": {"arguments": arguments[12:]}}
+                frames.extend({"choices": [{"delta": {"tool_calls": [part]}}]} for part in (first, rest))
+            frames.append({"choices": [{"delta": {}, "finish_reason": "length" if self.mode == "length" else "tool_calls"}]})
+            stream = "".join("data: " + json.dumps(frame) + "\r\n\r\n" for frame in frames)
+            return httpx.Response(200, text=stream + ("" if self.mode == "incomplete" else "data: [DONE]\r\n\r\n"))
         if payload["stream"]:
             if self.mode == "reject-usage" and "stream_options" in payload:
                 return httpx.Response(400)
@@ -73,6 +94,132 @@ class AppTests(unittest.TestCase):
         response = self.client.post(f"/api/conversations/{conversation}/chat", json=payload)
         self.assertEqual(response.status_code, 200, response.text)
         return [json.loads(line) for line in response.text.splitlines()]
+
+    def task_call(self, details, *, name="create_local_task"):
+        return {"id": "synthetic-call", "type": "function", "function": {
+            "name": name, "arguments": json.dumps(details, ensure_ascii=False),
+        }}
+
+    def tool_proposal(self, conversation):
+        history = self.client.get(f"/api/conversations/{conversation}/messages").raise_for_status().json()["items"]
+        return history[-1]["task_proposal"]
+
+    def test_streaming_task_proposal_respects_opt_in_and_approval(self):
+        self.configure()
+        conversation = self.conversation()
+        chat = f"/api/conversations/{conversation}/chat"
+        self.tool_calls = [self.task_call({
+            "title": "整理阅读笔记", "notes": "仅保存在提议中的备注",
+            "due_on": "2035-03-04", "remind_at": "2035-03-03T09:15:00+08:00",
+        })]
+        regular = self.turn(conversation, text="普通聊天")
+        self.assertNotIn("tools", self.requests[-1][1])
+        self.assertFalse(any(event["type"] == "task_proposed" for event in regular))
+
+        enabled = self.turn(conversation, text="请提议一条待办", propose_task=True)
+        provider_request = self.requests[-1][1]
+        self.assertEqual(provider_request["tool_choice"], "auto")
+        self.assertEqual([tool["function"]["name"] for tool in provider_request["tools"]], ["create_local_task"])
+        self.assertEqual(enabled[-1]["status"], "complete")
+        self.assertNotIn("供应商文本", str(enabled))
+        proposal = self.tool_proposal(conversation)
+        self.assertEqual(enabled[-2]["proposal_id"], proposal["id"])
+        self.assertEqual(proposal["status"], "awaiting_approval")
+        self.assertEqual(proposal["details"]["remind_at"], "2035-03-03T01:15:00Z")
+        self.assertEqual(self.client.get("/api/tasks").json()["items"], [])
+        self.assertEqual(self.client.post(chat, json={
+            "retry_id": enabled[0]["user_id"], "propose_task": True,
+        }).status_code, 422)
+
+        with self.new_client() as reopened:
+            base = f"/api/conversations/{conversation}"
+            self.assertEqual(reopened.get(base + "/messages").json()["items"][-1]["task_proposal"], proposal)
+            decision = base + "/task-proposals/" + proposal["id"]
+            other = f"/api/conversations/{self.conversation()}/task-proposals/{proposal['id']}"
+            self.assertEqual(reopened.put(other, json={"action": "approve"}).status_code, 404)
+            self.assertEqual(reopened.put(decision, json={"action": "approve"}, headers={
+                "Origin": "https://other.example",
+            }).status_code, 403)
+            self.assertEqual(reopened.put(decision, json={"action": "approve", "title": "替换标题"}).status_code, 422)
+
+            # Two concurrent decisions use separate SQLite transactions.
+            store = reopened.app.state.core.store
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                attempts = [pool.submit(store.decide_task_proposal, conversation, proposal["id"], "approve") for _ in range(2)]
+                approved, repeated = [attempt.result(timeout=10) for attempt in attempts]
+            self.assertEqual(approved, repeated)
+            self.assertEqual(approved["status"], "succeeded")
+            self.assertEqual(reopened.put(decision, json={"action": "approve"}).json(), approved)
+            conflict = reopened.put(decision, json={"action": "reject"})
+            self.assertEqual(conflict.status_code, 409)
+            self.assertEqual(conflict.json()["proposal"], approved)
+
+        tasks = self.client.get("/api/tasks").json()["items"]
+        self.assertEqual(len(tasks), 1)
+        self.assertEqual(tasks[0]["id"], approved["task_id"])
+        self.assertEqual({key: tasks[0][key] for key in proposal["details"]}, proposal["details"])
+        audit = self.client.get("/api/status").json()["audit"]
+        self.assertEqual(sum(item["event"] == "tool.task_created" for item in audit), 1)
+        self.assertNotIn("仅保存在提议中的备注", str(audit))
+        self.tool_calls = None
+        self.turn(conversation, text="继续聊天")
+        self.assertNotIn("仅保存在提议中的备注", str(self.requests[-1][1]))
+
+    def test_nonstreaming_task_proposal_can_be_rejected(self):
+        self.configure(stream=False)
+        self.tool_calls = [self.task_call({"title": "不会进入待办的提议"})]
+        conversation = self.conversation()
+        self.assertEqual(self.turn(conversation, text="提议待办", propose_task=True)[-1]["status"], "complete")
+        proposal = self.tool_proposal(conversation)
+        path = f"/api/conversations/{conversation}/task-proposals/{proposal['id']}"
+        rejected = self.client.put(path, json={"action": "reject"}).raise_for_status().json()
+        self.assertEqual(rejected["status"], "cancelled")
+        self.assertIsNone(rejected["task_id"])
+        self.assertEqual(self.client.put(path, json={"action": "reject"}).json(), rejected)
+        self.assertEqual(self.client.put(path, json={"action": "approve"}).status_code, 409)
+        self.assertEqual(self.tool_proposal(conversation), rejected)
+        self.assertEqual(self.client.get("/api/tasks").json()["items"], [])
+
+    def test_unsupported_tool_request_can_retry_as_text(self):
+        self.configure()
+        self.mode = "reject-tools"
+        conversation = self.conversation()
+        result = self.turn(conversation, text="请提议一条待办", propose_task=True)
+        self.assertEqual(result[-1]["status"], "failed")
+        self.assertIn("是否支持工具调用", result[-2]["message"])
+        self.assertTrue(all("tools" in payload for _, payload in self.requests))
+        retry = self.turn(conversation, retry_id=result[0]["user_id"])
+        self.assertEqual(retry[-1]["status"], "complete")
+        self.assertNotIn("tools", self.requests[-1][1])
+        self.assertEqual(self.client.get("/api/tasks").json()["items"], [])
+
+    def test_invalid_or_incomplete_tool_proposals_do_not_persist(self):
+        self.configure()
+        valid = self.task_call({"title": "整理笔记"})
+        malformed = {"type": "function", "function": {"name": "create_local_task", "arguments": '{"title":'}}
+        cases = {
+            "unknown": [self.task_call({"title": "整理笔记"}, name="unknown_tool")],
+            "extra": [self.task_call({"title": "整理笔记", "enabled": True})],
+            "invalid_date": [self.task_call({"title": "整理笔记", "due_on": "2035-02-30"})],
+            "no_timezone": [self.task_call({"title": "整理笔记", "remind_at": "2035-03-03T09:15:00"})],
+            "credential": [self.task_call({"title": "整理笔记", "notes": "synthetic-test-credential"})],
+            "malformed_json": [malformed],
+            "multiple": [valid, valid],
+            "length": [valid],
+            "incomplete": [valid],
+        }
+        for mode, calls in cases.items():
+            with self.subTest(mode=mode):
+                self.mode, self.tool_calls = mode, calls
+                conversation = self.conversation()
+                events = self.turn(conversation, text="请提议一条待办", propose_task=True)
+                self.assertEqual(events[-1]["status"], "failed")
+                self.assertNotIn("synthetic-test-credential", str(events))
+                self.assertNotIn("供应商文本", str(events))
+                history = self.client.get(f"/api/conversations/{conversation}/messages").json()["items"]
+                self.assertFalse(any("task_proposal" in item for item in history))
+        self.assertEqual(self.client.get("/api/tasks").json()["items"], [])
+        self.assertIn("tool.proposal_blocked", self.client.get("/api/status").text)
 
     def test_local_task_lifecycle_order_and_privacy(self):
         self.assertEqual(self.client.post("/api/tasks", json={"title": "   "}).status_code, 422)

@@ -55,6 +55,17 @@ def mock_provider():
 
         async def stream():
             try:
+                if payload.get("tools"):
+                    title = "审阅下周计划" if "下周" in text else "回顾阅读进度"
+                    call = {"index": 0, "type": "function", "function": {
+                        "name": "create_local_task", "arguments": json.dumps({
+                            "title": title, "notes": "检查已完成的事项", "due_on": "2035-03-04",
+                        }),
+                    }}
+                    frame = {"choices": [{"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]}
+                    yield "data: " + json.dumps(frame) + "\n\n"
+                    yield "data: [DONE]\n\n"
+                    return
                 chunks = ["我先帮你把计划分成三步。", "\n\n1. 列出今天最重要的事。\n2. 留一段弹性时间。\n3. 晚些回顾进度。"]
                 for index, chunk in enumerate(chunks):
                     content = {"choices": [{"delta": {"content": chunk}}]}
@@ -226,6 +237,33 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     expect(page.locator("#stop")).to_be_hidden()
     page.reload(wait_until="networkidle")
     expect(page.locator(".message.assistant p").last).to_contain_text("回顾进度")
+
+    page.get_by_role("button", name="新建会话").click()
+    opt_in = page.get_by_label("允许本条消息提议待办")
+    expect(opt_in).not_to_be_checked()
+    opt_in.check()
+    send("请在 2035-03-04 前审阅下周计划，提议一条待办。")
+    proposal = page.get_by_role("region", name="新增本机待办").last
+    expect(proposal).to_contain_text("等待确认")
+    expect(proposal).to_contain_text("审阅下周计划")
+    expect(proposal).to_contain_text("2035-03-04")
+    expect(opt_in).not_to_be_checked()
+    page.screenshot(path=artifacts / "eco-task-approval.png")
+    page.locator("#navigation [data-view=tasks]").click()
+    expect(open_tasks).to_contain_text("没有待完成的事项")
+    page.reload(wait_until="networkidle")
+    expect(proposal).to_contain_text("检查已完成的事项")
+    proposal.get_by_role("button", name="确认创建").click()
+    expect(proposal).to_contain_text("已创建待办")
+    opt_in.check()
+    send("请提议一条回顾阅读进度的待办。")
+    expect(proposal).to_contain_text("回顾阅读进度")
+    proposal.get_by_role("button", name="拒绝提议").click()
+    expect(proposal).to_contain_text("已拒绝提议")
+    page.locator("#navigation [data-view=tasks]").click()
+    expect(open_tasks).to_contain_text("审阅下周计划")
+    expect(open_tasks).not_to_contain_text("回顾阅读进度")
+
     page.locator("#navigation [data-view=memory]").click()
     search = page.locator("#memory-search")
     search.fill("茉莉花茶")
@@ -247,6 +285,8 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     page.locator("#navigation [data-view=system]").click()
     expect(page.locator("#system-info")).to_contain_text("0.1.0-alpha")
     expect(page.locator("#audit")).to_contain_text("删除记忆")
+    expect(page.locator("#audit")).to_contain_text("确认并创建待办")
+    expect(page.locator("#audit")).to_contain_text("拒绝待办提议")
     privacy = page.locator("[name=share_history]")
     expect(privacy).to_be_checked()
     privacy.uncheck()
@@ -269,6 +309,16 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     expect(mobile.locator(".message.assistant p").last).to_contain_text("回顾进度")
     expect(mobile.locator("#stop")).to_be_hidden()
     mobile.screenshot(path=artifacts / "eco-alpha-mobile.png")
+
+    mobile.get_by_label("允许本条消息提议待办").check()
+    mobile.locator("#chat-input").fill("请提议一条回顾阅读进度的待办。")
+    mobile.locator("#send").click()
+    mobile_proposal = mobile.get_by_role("region", name="新增本机待办")
+    expect(mobile_proposal).to_contain_text("等待确认")
+    assert mobile.evaluate("document.documentElement.scrollWidth") <= 390
+    mobile.screenshot(path=artifacts / "eco-task-approval-mobile.png")
+    mobile_proposal.get_by_role("button", name="拒绝提议").click()
+    expect(mobile_proposal).to_contain_text("已拒绝提议")
     mobile.close()
     assert not errors, errors
 
