@@ -16,9 +16,12 @@ from .core import Core
 from .integrations import extensions
 from .memory import Kind, Memory, MemoryConflict
 from .models import GatewayError
-from .reminders import ReminderHub, run_reminder_scheduler
+from .reminders import ReminderChanged, ReminderHub, run_reminder_scheduler
 from .security import browser_allowed, is_loopback
-from .settings import ChatInput, Personality, Privacy, Provider, ReminderSettings, TaskDetails, TaskStatus, ToolDecision
+from .settings import (
+    ChatInput, Personality, Privacy, Provider, ReminderAcknowledgement, ReminderAction,
+    ReminderSettings, TaskReminderDetails, TaskStatus, ToolDecision,
+)
 from .store import ProposalDecided, Store, data_directory
 
 WEB = Path(__file__).with_name("web")
@@ -292,16 +295,24 @@ def create_app(directory=None, transport=None, reminder_interval=30):
                                  headers={"X-Accel-Buffering": "no"})
 
     @app.post("/api/tasks/{task_id}/reminder/ack", status_code=204)
-    async def acknowledge_reminder(task_id: str):
-        store.acknowledge_reminder(task_id)
+    async def acknowledge_reminder(task_id: str, payload: ReminderAcknowledgement | None = None):
+        try:
+            store.acknowledge_reminder(task_id, payload.occurrence_id if payload else None)
+        except ReminderChanged:
+            raise HTTPException(409, "提醒已更新，请查看最新的一次") from None
+
+    @app.patch("/api/tasks/{task_id}/reminder")
+    async def change_reminder(task_id: str, payload: ReminderAction):
+        return store.set_reminder_action(task_id, payload.action)
 
     @app.post("/api/tasks", status_code=201)
-    async def add_task(payload: TaskDetails):
+    async def add_task(payload: TaskReminderDetails):
         return store.create_task(payload.model_dump(mode="json"))
 
     @app.put("/api/tasks/{task_id}")
-    async def edit_task(task_id: str, payload: TaskDetails):
-        return store.update_task(task_id, payload.model_dump(mode="json"))
+    async def edit_task(task_id: str, payload: TaskReminderDetails):
+        omit = None if "reminder_repeat" in payload.model_fields_set else {"reminder_repeat", "reminder_timezone"}
+        return store.update_task(task_id, payload.model_dump(mode="json", exclude=omit))
 
     @app.patch("/api/tasks/{task_id}/status")
     async def set_task_status(task_id: str, payload: TaskStatus):

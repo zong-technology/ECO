@@ -135,6 +135,12 @@ class CLIRecoveryTests(unittest.TestCase):
                     reminder_id = client.post("/tasks", json={
                         "title": "跨重启提醒", "remind_at": "2001-01-01T09:00:00Z",
                     }).raise_for_status().json()["id"]
+                    recurring = client.post("/tasks", json={
+                        "title": "跨重启周期提醒", "remind_at": "2001-01-01T01:00:00Z",
+                        "reminder_repeat": "weekly", "reminder_timezone": "Asia/Shanghai",
+                    }).raise_for_status().json()
+                    recurring_path = f"/tasks/{recurring['id']}/reminder"
+                    paused = client.patch(recurring_path, json={"action": "pause"}).raise_for_status().json()
                     client.put("/tasks/reminders", json={
                         "enabled": True, "quiet_enabled": True,
                         "quiet_start": "22:00", "quiet_end": "07:00",
@@ -153,6 +159,7 @@ class CLIRecoveryTests(unittest.TestCase):
                     self.assertEqual(client.get("/memories").raise_for_status().json()["items"][0]["id"], memory_id)
                     tasks = client.get("/tasks").raise_for_status().json()["items"]
                     self.assertEqual(next(item for item in tasks if item["id"] == task_id), task)
+                    self.assertEqual(next(item for item in tasks if item["id"] == recurring["id"]), paused)
                     reminders = client.get("/tasks/reminders").raise_for_status().json()["items"]
                     self.assertEqual([item["id"] for item in reminders], [reminder_id])
                     quiet_hours = client.get("/tasks/reminders").raise_for_status().json()
@@ -165,6 +172,8 @@ class CLIRecoveryTests(unittest.TestCase):
 
                 with launch_eco(original) as client:
                     self.assertEqual(client.get("/tasks/reminders").raise_for_status().json()["items"], [])
+                    cancelled = client.patch(recurring_path, json={"action": "cancel"}).raise_for_status().json()
+                    self.assertIsNone(cancelled["reminder_repeat"])
                     client.delete(f"/memories/{memory_id}").raise_for_status()
                     client.delete(f"/tasks/{task_id}").raise_for_status()
 
@@ -175,6 +184,7 @@ class CLIRecoveryTests(unittest.TestCase):
                     self.assertEqual(client.get("/memories").raise_for_status().json()["items"][0]["id"], memory_id)
                     restored_tasks = client.get("/tasks").raise_for_status().json()["items"]
                     self.assertEqual(next(item for item in restored_tasks if item["id"] == task_id), task)
+                    self.assertEqual(next(item for item in restored_tasks if item["id"] == recurring["id"]), paused)
                     restored_reminder = next(item for item in restored_tasks if item["id"] == reminder_id)
                     self.assertIsNotNone(restored_reminder["reminded_at"])
                     restored_settings = client.get("/tasks/reminders").raise_for_status().json()

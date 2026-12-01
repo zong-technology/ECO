@@ -1,9 +1,10 @@
 from datetime import date, datetime, time as datetime_time, timezone
 from ipaddress import ip_address
+from typing import Literal
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
-from typing import Literal
 
 
 class Input(BaseModel):
@@ -23,7 +24,39 @@ class TaskDetails(Input):
             return None
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("提醒时间必须包含时区")
-        return value.astimezone(timezone.utc)
+        try:
+            return value.astimezone(timezone.utc)
+        except OverflowError:
+            raise ValueError("提醒时间超出范围") from None
+
+
+class TaskReminderDetails(TaskDetails):
+    reminder_repeat: Literal["daily", "weekly"] | None = None
+    reminder_timezone: str | None = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def validate_repeat(self):
+        if self.reminder_repeat is None:
+            if self.reminder_timezone is not None:
+                raise ValueError("请先选择重复频率")
+            return self
+        if self.remind_at is None or not self.reminder_timezone:
+            raise ValueError("重复提醒需要开始时间和时区")
+        if self.reminder_timezone in {"localtime", "posixrules"} or self.reminder_timezone.startswith(("posix/", "right/")):
+            raise ValueError("请选择有效的 IANA 时区")
+        try:
+            self.remind_at.astimezone(ZoneInfo(self.reminder_timezone))
+        except (ZoneInfoNotFoundError, ValueError, OverflowError):
+            raise ValueError("请选择有效的提醒时间和 IANA 时区") from None
+        return self
+
+
+class ReminderAction(Input):
+    action: Literal["pause", "resume", "cancel"]
+
+
+class ReminderAcknowledgement(Input):
+    occurrence_id: str = Field(min_length=1, max_length=128)
 
 
 class TaskStatus(Input):

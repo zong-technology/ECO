@@ -61,12 +61,12 @@ function fillForm(form, data) {
     const field = form.elements.namedItem(key);
     if (!field) continue;
     if (field.type === "checkbox") field.checked = Boolean(value);
-    else if (field.type === "datetime-local" && value) {
-      const date = new Date(value);
-      field.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    }
+    else if (field.type === "datetime-local" && value) field.value = localDateInput(new Date(value));
     else field.value = value ?? "";
   }
+}
+function localDateInput(date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 function showFormError(form, message) {
   const node = form.querySelector(".form-error");
@@ -98,7 +98,7 @@ async function show(view) {
   }
   $("#view-title").textContent = views[view];
   $(".model-picker").hidden = view === "tasks";
-  if (view === "tasks") { await loadTasks(); await loadDueReminders(); }
+  if (view === "tasks") await loadTaskPage();
   if (view === "memory") await loadMemories();
   if (view === "models") await loadModels(true);
   if (view === "personality") await loadPersonality();
@@ -523,14 +523,41 @@ memoryForm.onsubmit = async (event) => {
 
 const taskDialog = $("#task-dialog");
 const taskForm = $("#task-form");
+const repeatLabels = {daily:"每天", weekly:"每周"};
+let taskEdit;
+let nextTaskRefresh = Infinity;
+
+function updateReminderField() {
+  const fields = taskForm.elements;
+  const recurring = Boolean(fields.reminder_repeat.value);
+  fields.remind_at.required = recurring;
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  $("#task-reminder-time-hint").textContent = recurring
+    ? `按开始时间的当地时刻重复。修改时间或频率后使用当前设备时区 ${zone || "（未识别）"}。`
+    : "按设备本地时间设置";
+}
+
+taskForm.elements.reminder_repeat.onchange = updateReminderField;
 
 function openTask(task = {}) {
   taskForm.reset();
   fillForm(taskForm, task);
-  taskDialog.dataset.id = task.id || "";
+  taskEdit = {task, start:taskForm.elements.remind_at.value};
+  updateReminderField();
   $("#task-dialog-title").textContent = task.id ? "编辑待办" : "新建待办";
   showFormError(taskForm, "");
   taskDialog.showModal();
+}
+
+async function updateTaskReminder(task, action) {
+  if (action === "cancel" && !window.confirm("取消这条待办的提醒？待办本身会保留。")) return;
+  await api(`tasks/${task.id}/reminder`, "PATCH", {action});
+  await loadTaskPage();
+  notice({pause:"已暂停提醒。", resume:"已恢复提醒。", cancel:"已取消提醒。"}[action]);
+}
+
+async function loadTaskPage() {
+  await Promise.all([loadTasks(), loadDueReminders()]);
 }
 
 let taskListVersion = 0;
@@ -540,26 +567,40 @@ async function loadTasks() {
   if (version !== taskListVersion) return;
   const pending = [];
   const completed = [];
+  nextTaskRefresh = Infinity;
   for (const task of items) {
     const isComplete = Boolean(task.completed_at);
     const date = task.due_on ? "截止日期 " + task.due_on : "";
-    const reminder = task.remind_at ? "提醒时间 " + new Date(task.remind_at).toLocaleString() : "";
+    const repeat = repeatLabels[task.reminder_repeat];
+    let reminder = "";
+    if (task.remind_at) {
+      reminder = repeat ? `${repeat}提醒 · ${task.reminder_timezone}` : "提醒时间 " + new Date(task.remind_at).toLocaleString();
+      if (task.reminder_paused) reminder += " · 已暂停";
+      else if (repeat && task.next_reminder_at) {
+        const next = new Date(task.next_reminder_at);
+        reminder += "\n下次提醒 " + next.toLocaleString();
+        nextTaskRefresh = Math.min(nextTaskRefresh, next.getTime());
+      }
+    }
     const actions = [
       button("编辑", () => openTask(task)),
       button(isComplete ? "重开" : "标为完成", async () => {
         await api("tasks/" + task.id + "/status", "PATCH", {completed:!isComplete});
-        await loadTasks();
-        await loadDueReminders();
+        await loadTaskPage();
         notice(isComplete ? "待办已重开。" : "待办已完成。");
       }),
-      button("删除", async () => {
-        if (!window.confirm("永久删除这条待办？")) return;
-        await api("tasks/" + task.id, "DELETE");
-        await loadTasks();
-        await loadDueReminders();
-        notice("待办已删除。");
-      }),
     ];
+    if (task.remind_at) {
+      if (!isComplete) actions.push(button(task.reminder_paused ? "恢复提醒" : "暂停提醒",
+        () => updateTaskReminder(task, task.reminder_paused ? "resume" : "pause")));
+      actions.push(button("取消提醒", () => updateTaskReminder(task, "cancel")));
+    }
+    actions.push(button("删除", async () => {
+      if (!window.confirm("永久删除这条待办？")) return;
+      await api("tasks/" + task.id, "DELETE");
+      await loadTaskPage();
+      notice("待办已删除。");
+    }));
     const group = isComplete ? completed : pending;
     group.push(card(task.title, [date, reminder, task.notes].filter(Boolean).join("\n"), actions));
   }
@@ -567,8 +608,11 @@ async function loadTasks() {
   records("#completed-tasks", completed, "没有已完成的事项。");
 }
 
+let reminderListVersion = 0;
 async function loadDueReminders() {
+  const version = ++reminderListVersion;
   const settings = await api("tasks/reminders");
+  if (version !== reminderListVersion) return null;
   const control = $("#task-reminders-enabled");
   const quietForm = $("#quiet-hours");
   state.reminderSettings = {
@@ -586,9 +630,14 @@ async function loadDueReminders() {
   }
   records("#due-reminders", settings.items.map((task) => card(
     task.title,
-    task.remind_at ? new Date(task.remind_at).toLocaleString() : "",
+    [repeatLabels[task.reminder_repeat], new Date(task.occurrence_at).toLocaleString()].filter(Boolean).join(" · "),
     [button("已查看", async () => {
-      await api("tasks/" + task.id + "/reminder/ack", "POST");
+      try {
+        await api(`tasks/${task.id}/reminder/ack`, "POST", {occurrence_id:task.occurrence_id});
+      } catch (error) {
+        if (error.status === 404 || error.status === 409) await loadDueReminders();
+        throw error;
+      }
       await loadDueReminders();
     })],
   )), "");
@@ -662,10 +711,11 @@ async function listenForReminderEvents() {
           if (!line) continue;
           const reminder = JSON.parse(line.slice(5).trim());
           const settings = await loadDueReminders();
-          if (!settings.enabled || quietHoursActive(state.reminderSettings)
-              || !settings.items.some((item) => item.id === reminder.id) || !document.hidden) continue;
+          if (!settings?.enabled || quietHoursActive(state.reminderSettings) || !document.hidden) continue;
+          const current = settings.items.find((item) => item.occurrence_id === reminder.occurrence_id);
+          if (!current) continue;
           const notification = new Notification("ECO 待办提醒", {
-            body:reminder.title, tag:"eco-task-" + reminder.id,
+            body:current.title, tag:"eco-task-" + current.id,
           });
           notification.onclick = () => {
             window.focus();
@@ -703,12 +753,15 @@ $("#quiet-hours").onsubmit = (event) => {
   const settings = readForm(event.target);
   run(() => saveReminderSettings(settings, "免打扰设置已保存。"));
 };
-window.setInterval(() => {
-  if (!document.hidden) loadDueReminders().catch(() => {});
-}, 30000);
+function refreshVisibleReminders() {
+  if (document.hidden) return;
+  const refresh = state.view === "tasks" && Date.now() >= nextTaskRefresh ? loadTaskPage : loadDueReminders;
+  refresh().catch(() => {});
+}
+window.setInterval(refreshVisibleReminders, 30000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) updateNotificationPermission();
-  if (!document.hidden) loadDueReminders().catch(() => {});
+  refreshVisibleReminders();
 });
 
 $("#add-task").onclick = () => openTask();
@@ -718,10 +771,26 @@ taskDialog.oncancel = (event) => {
 taskForm.onsubmit = async (event) => {
   event.preventDefault();
   if (taskForm.inert) return;
-  const id = taskDialog.dataset.id;
+  const {id, remind_at, reminder_repeat} = taskEdit.task;
   const data = readForm(taskForm);
   data.due_on ||= null;
-  data.remind_at = data.remind_at ? new Date(data.remind_at).toISOString() : null;
+  if (id && taskEdit.start === data.remind_at && (reminder_repeat || "") === data.reminder_repeat) {
+    data.remind_at = remind_at ?? null;
+    delete data.reminder_repeat;
+  } else {
+    const start = data.remind_at ? new Date(data.remind_at) : null;
+    if (start && (!Number.isFinite(start.getTime()) || localDateInput(start) !== data.remind_at)) {
+      showFormError(taskForm, "这个当地时间不可用，请重新选择提醒时间。");
+      return;
+    }
+    data.remind_at = start?.toISOString() ?? null;
+    data.reminder_repeat ||= null;
+    data.reminder_timezone = data.reminder_repeat ? Intl.DateTimeFormat().resolvedOptions().timeZone : null;
+    if (data.reminder_repeat && !data.reminder_timezone) {
+      showFormError(taskForm, "无法识别设备时区，请检查系统时区设置。");
+      return;
+    }
+  }
   taskForm.inert = true;
   try {
     await api(id ? "tasks/" + id : "tasks", id ? "PUT" : "POST", data);
@@ -733,8 +802,7 @@ taskForm.onsubmit = async (event) => {
   }
   taskDialog.close();
   await run(async () => {
-    await loadTasks();
-    await loadDueReminders();
+    await loadTaskPage();
     notice("待办已保存。");
   });
 };
@@ -776,6 +844,8 @@ async function loadSystem() {
     "task.reopened":"重开待办", "task.deleted":"删除待办",
     "task.reminders_enabled":"开启本机提醒", "task.reminders_paused":"暂停本机提醒",
     "task.reminder_acknowledged":"确认待办提醒", "task.quiet_hours_updated":"更新免打扰时段",
+    "task.reminder_paused":"暂停单项提醒", "task.reminder_resumed":"恢复单项提醒",
+    "task.reminder_cancelled":"取消单项提醒",
     "task.reminder_notifications_queued":"后台提醒已排队",
     "tool.task_proposed":"收到待办提议", "tool.task_created":"确认并创建待办",
     "tool.task_rejected":"拒绝待办提议", "tool.proposal_blocked":"拦截无效工具提议",
@@ -804,7 +874,7 @@ setTheme();
 composerState();
 if (matchMedia("(max-width: 740px)").matches) $("#history").open = false;
 run(async () => {
-  const [status, history] = await Promise.all([api("status"), listConversations(), loadModels(), loadPersonality()]);
+  const [status, history] = await Promise.all([api("status"), listConversations(), loadModels(), loadPersonality(), loadDueReminders()]);
   statusInfo(status);
   const previous = localStorage.getItem("eco-conversation");
   const first = history.find((item) => item.id === previous) || history[0];

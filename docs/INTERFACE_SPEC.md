@@ -87,6 +87,16 @@ ECO Alpha 采用 Python 3.12、FastAPI 与 SQLite。本机 UI 使用 ECO 自身�
 
 本机待办使用 `GET/POST /api/tasks`、`PUT/DELETE /api/tasks/{id}` 和 `PATCH /api/tasks/{id}/status`。其中完成时间记录用户的手动标记，DeskBox 任务仍遵循本协议的状态与结果约定。
 
+### ECO 本机待办提醒
+
+| 接口 | 行为 |
+| --- | --- |
+| `POST /api/tasks`、`PUT /api/tasks/{id}` | 可设置 `reminder_repeat` 为 `daily` 或 `weekly`，并提供带时区的 `remind_at` 和 IANA `reminder_timezone`。`reminder_repeat: null` 表示单次。旧格式编辑保留相同的开始时间时，现有周期规则保留 |
+| `GET /api/tasks` | 提供周期规则、`reminder_paused` 和下一次未来的 `next_reminder_at`。已暂停、已完成或没有下一期时，`next_reminder_at` 为 `null` |
+| `GET /api/tasks/reminders`、`GET /api/tasks/reminders/events` | 到期项和 SSE 事件包含实际期次的 `occurrence_at` 和 `occurrence_id`。`remind_at` 仍为设置的开始时间 |
+| `PATCH /api/tasks/{id}/reminder` | 接收 `{"action":"pause"}`、`{"action":"resume"}` 或 `{"action":"cancel"}`。取消清除提醒并保留待办。重复相同操作返回当前状态 |
+| `POST /api/tasks/{id}/reminder/ack` | 周期提醒须提供当前 `occurrence_id`。确认过期的标识返回 `409`。单次提醒兼容原无请求体用法 |
+
 ### ECO 本机对话工具
 
 以下接口供 ECO 同源界面使用。共享协议仍按双方评审流程确定。

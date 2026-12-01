@@ -175,7 +175,10 @@
       <h2 class="wide" id="task-dialog-title">新建待办</h2>
       <label class="wide">标题<input name="title" required maxlength="160" autofocus></label>
       <label>截止日期<input name="due_on" type="date"></label>
-      <label>提醒时间<input name="remind_at" type="datetime-local"><small>按设备本地时间设置</small></label>
+      <label>提醒时间<input name="remind_at" type="datetime-local"><small id="task-reminder-time-hint">按设备本地时间设置</small></label>
+      <label>提醒频率<select name="reminder_repeat">
+        <option value="">仅一次</option><option value="daily">每天</option><option value="weekly">每周</option>
+      </select></label>
       <label class="wide">备注<textarea name="notes" maxlength="2000" rows="4"></textarea></label>
       <p class="form-error wide" role="alert" hidden></p>
       <div class="dialog-actions wide"><button class="quiet" type="button" data-close>取消</button><button type="submit" class="primary">保存待办</button></div>

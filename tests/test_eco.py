@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
@@ -202,6 +203,7 @@ class AppTests(unittest.TestCase):
             "extra": [self.task_call({"title": "整理笔记", "enabled": True})],
             "invalid_date": [self.task_call({"title": "整理笔记", "due_on": "2035-02-30"})],
             "no_timezone": [self.task_call({"title": "整理笔记", "remind_at": "2035-03-03T09:15:00"})],
+            "recurring": [self.task_call({"title": "整理笔记", "reminder_repeat": "daily"})],
             "credential": [self.task_call({"title": "整理笔记", "notes": "synthetic-test-credential"})],
             "malformed_json": [malformed],
             "multiple": [valid, valid],
@@ -319,12 +321,92 @@ class AppTests(unittest.TestCase):
                     )""")
                     connection.execute("CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)")
                     connection.execute("INSERT INTO settings VALUES ('task_reminders_enabled', 'false')")
+                    connection.execute("INSERT INTO tasks VALUES ('legacy', '旧待办', '', NULL, NULL, '2001', '2001')")
             with TestClient(create_app(directory), base_url="http://127.0.0.1",
                             headers={"X-ECO-Request": "1"}, client=("127.0.0.1", 40000)) as client:
-                columns = {row["name"] for row in client.app.state.core.store.rows("PRAGMA table_info(tasks)")}
-                self.assertTrue({"remind_at", "reminded_at", "notification_sent_at"} <= columns)
-                self.assertEqual(client.get("/api/tasks").status_code, 200)
+                row, = client.get("/api/tasks").raise_for_status().json()["items"]
+                self.assertEqual((row["id"], row["title"]), ("legacy", "旧待办"))
+                for name in ("remind_at", "reminded_at", "notification_sent_at", "reminder_repeat", "reminder_timezone"):
+                    self.assertIsNone(row[name])
+                self.assertIs(row["reminder_paused"], False)
                 self.assertFalse(client.get("/api/tasks/reminders").json()["enabled"])
+
+    def test_recurring_reminder_actions_and_stale_acknowledgements(self):
+        with patch("eco.store.now") as clock:
+            clock.return_value = "2026-12-01T10:00:00+00:00"
+            details = {
+                "title": "每周整理学习笔记", "notes": "仅本地测试备注", "remind_at": "2026-12-01T09:00:00Z",
+                "reminder_repeat": "weekly", "reminder_timezone": "UTC",
+            }
+            task = self.client.post("/api/tasks", json=details).raise_for_status().json()
+            self.assertEqual(task["next_reminder_at"], "2026-12-08T09:00:00+00:00")
+            path = f"/api/tasks/{task['id']}"
+            reminders = "/api/tasks/reminders"
+            due, = self.client.get(reminders).json()["items"]
+            ack = {"occurrence_id": due["occurrence_id"]}
+            self.assertEqual(self.client.post(path + "/reminder/ack").status_code, 409)
+            self.assertEqual(self.client.patch(path + "/reminder", json={"action": "pause"}, headers={
+                "Origin": "https://other.example",
+            }).status_code, 403)
+
+            paused = self.client.patch(path + "/reminder", json={"action": "pause"}).raise_for_status().json()
+            self.assertIs(paused["reminder_paused"], True)
+            self.assertIsNone(paused["next_reminder_at"])
+            self.assertEqual(self.client.patch(path + "/reminder", json={"action": "pause"}).json(), paused)
+            self.assertEqual(self.client.get(reminders).json()["items"], [])
+            self.assertEqual(self.client.app.state.core.store.claim_due_notifications(), [])
+            self.assertEqual(self.client.post(path + "/reminder/ack", json=ack).status_code, 409)
+
+            clock.return_value = "2026-12-16T10:00:00+00:00"
+            with self.new_client() as reopened:
+                legacy_edit = {key: details[key] for key in ("title", "notes", "remind_at")}
+                edited = reopened.put(path, json=legacy_edit).raise_for_status().json()
+                self.assertEqual(edited["reminder_repeat"], "weekly")
+                self.assertIs(edited["reminder_paused"], True)
+                self.assertEqual(reopened.get(reminders).json()["items"], [])
+                resumed = reopened.patch(path + "/reminder", json={"action": "resume"}).raise_for_status().json()
+                self.assertIs(resumed["reminder_paused"], False)
+                latest, = reopened.get(reminders).json()["items"]
+                self.assertEqual(latest["occurrence_at"], "2026-12-15T09:00:00+00:00")
+                self.assertEqual(reopened.post(path + "/reminder/ack", json=ack).status_code, 409)
+                self.assertEqual(reopened.post(path + "/reminder/ack", json={"occurrence_id": latest["occurrence_id"]}).status_code, 204)
+                self.assertEqual(reopened.get(reminders).json()["items"], [])
+
+                clock.return_value = "2026-12-22T10:00:00+00:00"
+                self.assertEqual(reopened.get(reminders).json()["items"][0]["occurrence_at"], "2026-12-22T09:00:00+00:00")
+                reopened.patch(path + "/status", json={"completed": True}).raise_for_status()
+                self.assertEqual(reopened.get(reminders).json()["items"], [])
+                reopened.patch(path + "/status", json={"completed": False}).raise_for_status()
+                self.assertEqual(len(reopened.get(reminders).json()["items"]), 1)
+                cancelled = reopened.patch(path + "/reminder", json={"action": "cancel"}).raise_for_status().json()
+                for field in ("reminder_repeat", "reminder_timezone", "remind_at", "next_reminder_at"):
+                    self.assertIsNone(cancelled[field])
+                self.assertEqual(cancelled["id"], task["id"])
+                self.assertEqual(reopened.patch(path + "/reminder", json={"action": "cancel"}).json(), cancelled)
+                self.assertEqual(reopened.get(reminders).json()["items"], [])
+                self.assertEqual(reopened.get("/api/tasks").json()["items"][0]["title"], task["title"])
+                audit = reopened.get("/api/status").json()["audit"]
+                for event in ("task.reminder_paused", "task.reminder_resumed", "task.reminder_cancelled"):
+                    self.assertEqual(sum(item["event"] == event for item in audit), 1)
+                self.assertNotIn(details["notes"], str(audit))
+
+    def test_invalid_recurrence_does_not_replace_existing_task(self):
+        task = self.client.post("/api/tasks", json={"title": "保留待办"}).raise_for_status().json()
+        cases = (
+            {"reminder_repeat": "monthly", "reminder_timezone": "UTC"},
+            {"reminder_repeat": "daily", "remind_at": None, "reminder_timezone": "UTC"},
+            {"reminder_repeat": "daily", "reminder_timezone": "Invalid/Zone"},
+            {"reminder_repeat": "daily", "reminder_timezone": "localtime"},
+            {"reminder_repeat": "daily"},
+            {"reminder_timezone": "UTC"},
+        )
+        for overrides in cases:
+            with self.subTest(overrides=overrides):
+                response = self.client.put(f"/api/tasks/{task['id']}", json={
+                    "title": "不应写入", "remind_at": "2030-01-03T16:00:00Z", **overrides,
+                })
+                self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.client.get("/api/tasks").json()["items"], [task])
 
     def test_full_turn_persists_after_restart_and_model_switch(self):
         first = self.configure()

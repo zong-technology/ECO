@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-from .reminders import quiet_hours_active
+from .reminders import ReminderChanged, quiet_hours_active, reminder_window
 from .security import Vault
 
 
@@ -71,7 +71,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS tasks (
                     id TEXT PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL,
                     due_on TEXT, completed_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-                    remind_at TEXT, reminded_at TEXT, notification_sent_at TEXT
+                    remind_at TEXT, reminded_at TEXT, notification_sent_at TEXT,
+                    reminder_repeat TEXT, reminder_timezone TEXT,
+                    reminder_paused INTEGER NOT NULL DEFAULT 0, reminder_revision INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS task_proposals (
                     id TEXT PRIMARY KEY,
@@ -82,12 +84,16 @@ class Store:
                 );
             """)
             task_columns = {row["name"] for row in connection.execute("PRAGMA table_info(tasks)")}
-            for column in ("remind_at", "reminded_at", "notification_sent_at"):
+            for column, definition in {
+                "remind_at": "TEXT", "reminded_at": "TEXT", "notification_sent_at": "TEXT",
+                "reminder_repeat": "TEXT", "reminder_timezone": "TEXT",
+                "reminder_paused": "INTEGER NOT NULL DEFAULT 0", "reminder_revision": "INTEGER NOT NULL DEFAULT 0",
+            }.items():
                 if column not in task_columns:
-                    connection.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
+                    connection.execute(f"ALTER TABLE tasks ADD COLUMN {column} {definition}")
             connection.execute(
-                "CREATE INDEX IF NOT EXISTS tasks_pending_reminders ON tasks(remind_at) "
-                "WHERE completed_at IS NULL AND reminded_at IS NULL"
+                "CREATE INDEX IF NOT EXISTS tasks_active_reminders ON tasks(julianday(remind_at)) "
+                "WHERE completed_at IS NULL AND remind_at IS NOT NULL AND reminder_paused=0"
             )
 
     @contextmanager
@@ -200,24 +206,26 @@ class Store:
             connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", (event, now()))
 
     def tasks(self):
-        return self.rows("""
+        reference = datetime.fromisoformat(now())
+        return [self._task_view(row, reference) for row in self.rows("""
             SELECT * FROM tasks ORDER BY completed_at IS NOT NULL,
                 CASE WHEN completed_at IS NULL THEN due_on IS NULL END,
                 CASE WHEN completed_at IS NULL THEN due_on END, updated_at DESC, rowid DESC
-        """)
+        """)]
 
     def create_task(self, details):
         with self.connect() as connection:
             timestamp = now()
             item = self._insert_task(connection, details, timestamp)
             connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", ("task.created", timestamp))
-            return item
+            return self._task_view(item, datetime.fromisoformat(timestamp))
 
     def _insert_task(self, connection, details, timestamp):
         with closing(connection.execute(
-            """INSERT INTO tasks(id, title, notes, due_on, created_at, updated_at, remind_at)
-               VALUES (:id, :title, :notes, :due_on, :timestamp, :timestamp, :remind_at) RETURNING *""",
-            {**details, "id": uuid4().hex, "timestamp": timestamp},
+            """INSERT INTO tasks(id, title, notes, due_on, created_at, updated_at, remind_at, reminder_repeat, reminder_timezone)
+               VALUES (:id, :title, :notes, :due_on, :timestamp, :timestamp, :remind_at, :reminder_repeat, :reminder_timezone)
+               RETURNING *""",
+            {"reminder_repeat": None, "reminder_timezone": None, **details, "id": uuid4().hex, "timestamp": timestamp},
         )) as cursor:
             return dict(cursor.fetchone())
 
@@ -270,119 +278,188 @@ class Store:
             return {**proposal, "status": target, "task_id": task_id, "decided_at": timestamp}
 
     def update_task(self, task_id, details):
-        return self._write_task(
-            """UPDATE tasks SET title=:title, notes=:notes, due_on=:due_on,
-                   reminded_at=CASE WHEN remind_at IS :remind_at THEN reminded_at ELSE NULL END,
-                   notification_sent_at=CASE WHEN remind_at IS :remind_at THEN notification_sent_at ELSE NULL END,
-                   remind_at=:remind_at, updated_at=:timestamp
-               WHERE id=:id RETURNING *""",
-            {**details, "id": task_id}, "task.updated",
-        )
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            current = self._get_task(connection, task_id)
+            same_time = self._when(current["remind_at"]) == self._when(details["remind_at"])
+            # A legacy edit of task text keeps a schedule if its start time is unchanged.
+            repeat = details.get("reminder_repeat", current["reminder_repeat"] if same_time else None)
+            zone = details.get("reminder_timezone", current["reminder_timezone"] if same_time else None)
+            changed = not same_time or (repeat, zone) != (current["reminder_repeat"], current["reminder_timezone"])
+            timestamp = now()
+            row = self._change_task(connection, """
+                UPDATE tasks SET title=:title, notes=:notes, due_on=:due_on, remind_at=:remind_at,
+                    reminder_repeat=:repeat, reminder_timezone=:zone,
+                    reminder_paused=CASE WHEN :remind_at IS NULL THEN 0 ELSE reminder_paused END,
+                    reminded_at=CASE WHEN :changed THEN NULL ELSE reminded_at END,
+                    notification_sent_at=CASE WHEN :changed THEN NULL ELSE notification_sent_at END,
+                    reminder_revision=reminder_revision+:changed, updated_at=:timestamp
+                WHERE id=:id RETURNING *
+            """, {**details, "id": task_id, "repeat": repeat, "zone": zone, "changed": changed}, "task.updated", timestamp)
+            return self._task_view(row, datetime.fromisoformat(timestamp))
 
     def set_task_completed(self, task_id, completed):
-        return self._write_task(
+        row = self._write_task(
             """UPDATE tasks SET
                    updated_at=CASE WHEN (completed_at IS NOT NULL) = :completed THEN updated_at ELSE :timestamp END,
                    completed_at=CASE WHEN :completed THEN COALESCE(completed_at, :timestamp) ELSE NULL END,
-                   reminded_at=CASE WHEN :completed THEN reminded_at ELSE NULL END,
-                   notification_sent_at=CASE WHEN :completed THEN notification_sent_at ELSE NULL END
+                   reminder_revision=reminder_revision+((completed_at IS NOT NULL) != :completed),
+                   reminded_at=CASE WHEN NOT :completed AND completed_at IS NOT NULL AND reminder_repeat IS NULL
+                                    THEN NULL ELSE reminded_at END,
+                   notification_sent_at=CASE WHEN NOT :completed AND completed_at IS NOT NULL AND reminder_repeat IS NULL
+                                             THEN NULL ELSE notification_sent_at END
                WHERE id=:id RETURNING *""",
             {"id": task_id, "completed": completed}, "task.completed" if completed else "task.reopened",
         )
+        return self._task_view(row, datetime.fromisoformat(now()))
 
     def delete_task(self, task_id):
         self._write_task("DELETE FROM tasks WHERE id=:id RETURNING id", {"id": task_id}, "task.deleted")
 
     def reminder_settings(self):
-        settings = self.setting("task_reminder_settings")
-        if settings is None:
-            settings = {
-                "enabled": self.setting("task_reminders_enabled", True),
-                "quiet_enabled": False,
-                "quiet_start": "22:00:00",
-                "quiet_end": "07:00:00",
-            }
-        return settings
+        with self.connect() as connection:
+            return self._read_reminder_settings(connection)
+
+    @staticmethod
+    def _read_reminder_settings(connection):
+        settings = connection.execute("SELECT value FROM settings WHERE name='task_reminder_settings'").fetchone()
+        if settings:
+            return json.loads(settings["value"])
+        enabled = connection.execute("SELECT value FROM settings WHERE name='task_reminders_enabled'").fetchone()
+        return {"enabled": json.loads(enabled["value"]) if enabled else True,
+                "quiet_enabled": False, "quiet_start": "22:00:00", "quiet_end": "07:00:00"}
 
     def save_reminder_settings(self, settings):
         self.set_setting("task_reminder_settings", settings)
 
-    def reminders_enabled(self):
-        return self.reminder_settings()["enabled"]
-
-    def claim_due_notifications(self):
-        timestamp = now()
+    def set_reminder_action(self, task_id, action):
         with self.connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            settings = connection.execute(
-                "SELECT value FROM settings WHERE name='task_reminder_settings'"
-            ).fetchone()
-            if settings:
-                reminder_settings = json.loads(settings["value"])
-            else:
-                enabled = connection.execute(
-                    "SELECT value FROM settings WHERE name='task_reminders_enabled'"
-                ).fetchone()
-                reminder_settings = {
-                    "enabled": json.loads(enabled["value"]) if enabled else True,
-                    "quiet_enabled": False, "quiet_start": "22:00:00", "quiet_end": "07:00:00",
-                }
-            if not reminder_settings["enabled"] or quiet_hours_active(reminder_settings):
+            row = self._get_task(connection, task_id)
+            timestamp = now()
+            reference = datetime.fromisoformat(timestamp)
+            if row["remind_at"] is None:
+                if action == "cancel":
+                    return self._task_view(row, reference)
+                raise ValueError("请先设置提醒时间")
+            if action == "cancel":
+                row = self._change_task(connection, """
+                    UPDATE tasks SET remind_at=NULL, reminded_at=NULL, notification_sent_at=NULL,
+                        reminder_repeat=NULL, reminder_timezone=NULL, reminder_paused=0,
+                        reminder_revision=reminder_revision+1, updated_at=:timestamp WHERE id=:id RETURNING *
+                """, {"id": task_id}, "task.reminder_cancelled", timestamp)
+            elif bool(row["reminder_paused"]) != (action == "pause"):
+                row = self._change_task(connection, """
+                    UPDATE tasks SET reminder_paused=:paused, reminder_revision=reminder_revision+1,
+                        updated_at=:timestamp WHERE id=:id RETURNING *
+                """, {"id": task_id, "paused": action == "pause"},
+                    "task.reminder_paused" if action == "pause" else "task.reminder_resumed", timestamp)
+            return self._task_view(row, reference)
+
+    @staticmethod
+    def _get_task(connection, task_id):
+        row = connection.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if row is None:
+            raise LookupError("待办不存在")
+        return row
+
+    @staticmethod
+    def _when(value):
+        return datetime.fromisoformat(value).astimezone(UTC) if value is not None else None
+
+    def _task_reminder_window(self, row, reference):
+        if row["completed_at"] or row["reminder_paused"] or not row["remind_at"]:
+            return None, None
+        return reminder_window(self._when(row["remind_at"]), row["reminder_repeat"], row["reminder_timezone"], reference)
+
+    def _task_view(self, row, reference):
+        _, upcoming = self._task_reminder_window(row, reference)
+        return {**self._public_task(row), "next_reminder_at": upcoming.isoformat() if upcoming is not None else None}
+
+    @staticmethod
+    def _public_task(row):
+        result = dict(row)
+        result.pop("reminder_revision")
+        result["reminder_paused"] = bool(row["reminder_paused"])
+        return result
+
+    @staticmethod
+    def _occurrence_id(row, occurrence):
+        return f"{row['id']}:{row['reminder_revision']}:{occurrence.isoformat()}"
+
+    def _due_occurrences(self, connection, reference):
+        rows = connection.execute("""
+            SELECT * FROM tasks WHERE completed_at IS NULL AND reminder_paused=0 AND remind_at IS NOT NULL
+                AND julianday(remind_at)<=julianday(?) AND (reminder_repeat IS NOT NULL OR reminded_at IS NULL)
+        """, (reference.isoformat(),)).fetchall()
+        due = []
+        for row in rows:
+            occurrence, _ = self._task_reminder_window(row, reference)
+            acknowledged = self._when(row["reminded_at"])
+            if occurrence is not None and (acknowledged is None or acknowledged < occurrence):
+                due.append((row, occurrence))
+        return sorted(due, key=lambda item: (item[1], item[0]["created_at"], item[0]["id"]))
+
+    def _reminder_view(self, row, occurrence):
+        return {**self._public_task(row), "occurrence_at": occurrence.isoformat(),
+                "occurrence_id": self._occurrence_id(row, occurrence)}
+
+    def claim_due_notifications(self):
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            timestamp = now()
+            reference = datetime.fromisoformat(timestamp)
+            settings = self._read_reminder_settings(connection)
+            if not settings["enabled"] or quiet_hours_active(settings, reference.astimezone().time()):
                 return []
-            rows = connection.execute(
-                """SELECT * FROM tasks WHERE completed_at IS NULL AND reminded_at IS NULL
-                   AND notification_sent_at IS NULL AND remind_at IS NOT NULL AND remind_at<=?
-                   ORDER BY remind_at, created_at""",
-                (timestamp,),
-            ).fetchall()
             claimed = []
-            for row in rows:
-                cursor = connection.execute(
-                    """UPDATE tasks SET notification_sent_at=? WHERE id=?
-                       AND notification_sent_at IS NULL AND reminded_at IS NULL
-                       AND completed_at IS NULL""",
-                    (timestamp, row["id"]),
-                )
-                if cursor.rowcount:
-                    claimed.append(dict(row))
+            for row, occurrence in self._due_occurrences(connection, reference):
+                sent = self._when(row["notification_sent_at"])
+                if sent is not None and sent >= occurrence:
+                    continue
+                connection.execute("UPDATE tasks SET notification_sent_at=? WHERE id=?", (timestamp, row["id"]))
+                claimed.append(self._reminder_view(row, occurrence))
             if claimed:
                 connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)",
                                    ("task.reminder_notifications_queued", timestamp))
             return claimed
 
     def due_reminders(self):
-        if not self.reminders_enabled():
-            return []
-        return self.rows(
-            """SELECT * FROM tasks WHERE completed_at IS NULL AND reminded_at IS NULL
-               AND remind_at IS NOT NULL AND remind_at<=? ORDER BY remind_at, created_at""",
-            (now(),),
-        )
-
-    def acknowledge_reminder(self, task_id):
-        timestamp = now()
         with self.connect() as connection:
-            cursor = connection.execute(
-                """UPDATE tasks SET reminded_at=?, updated_at=? WHERE id=?
-                   AND completed_at IS NULL AND reminded_at IS NULL
-                   AND remind_at IS NOT NULL AND remind_at<=?""",
-                (timestamp, timestamp, task_id, timestamp),
-            )
-            if cursor.rowcount:
-                connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)",
-                                   ("task.reminder_acknowledged", timestamp))
-                return True
-            exists = connection.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone()
-            if exists is None:
-                raise LookupError("待办不存在")
-            return False
+            if not self._read_reminder_settings(connection)["enabled"]:
+                return []
+            rows = self._due_occurrences(connection, datetime.fromisoformat(now()))
+            return [self._reminder_view(row, occurrence) for row, occurrence in rows]
+
+    def acknowledge_reminder(self, task_id, occurrence_id=None):
+        with self.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            timestamp = now()
+            row = self._get_task(connection, task_id)
+            occurrence, _ = self._task_reminder_window(row, datetime.fromisoformat(timestamp))
+            if occurrence_id is not None:
+                if occurrence is None or occurrence_id != self._occurrence_id(row, occurrence):
+                    raise ReminderChanged
+            elif row["reminder_repeat"]:
+                raise ReminderChanged
+            if occurrence is None or not self._read_reminder_settings(connection)["enabled"]:
+                return False
+            acknowledged = self._when(row["reminded_at"])
+            if acknowledged is not None and acknowledged >= occurrence:
+                return False
+            connection.execute("UPDATE tasks SET reminded_at=?, updated_at=? WHERE id=?", (timestamp, timestamp, task_id))
+            connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", ("task.reminder_acknowledged", timestamp))
+            return True
 
     def _write_task(self, command, parameters, event):
-        timestamp = now()
         with self.connect() as connection:
-            with closing(connection.execute(command, {**parameters, "timestamp": timestamp})) as cursor:
-                task = cursor.fetchone()
-            if task is None:
-                raise LookupError("待办不存在")
-            connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", (event, timestamp))
-            return dict(task)
+            return self._change_task(connection, command, parameters, event, now())
+
+    @staticmethod
+    def _change_task(connection, command, parameters, event, timestamp):
+        with closing(connection.execute(command, {**parameters, "timestamp": timestamp})) as cursor:
+            task = cursor.fetchone()
+        if task is None:
+            raise LookupError("待办不存在")
+        connection.execute("INSERT INTO audit(event, created_at) VALUES (?, ?)", (event, timestamp))
+        return dict(task)
