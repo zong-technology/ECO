@@ -40,3 +40,59 @@ jobs:
         with:
           name: eco-alpha-browser
           path: artifacts/*.png
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up Python 3.12.16 x64 for the installer
+        timeout-minutes: 5
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'eco-python.tar.gz'
+          $runtime = Join-Path $env:RUNNER_TEMP 'eco-runtime'
+          Invoke-WebRequest 'https://github.com/astral-sh/python-build-standalone/releases/download/20261201/cpython-3.12.16%2B20261201-x86_64-pc-windows-msvc-install_only.tar.gz' -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive).Hash -ne '67d952ecde2c1e0b8d1ccc2912944e44399a7b6d67e5d23184d63c8ae6e8f4fa') {
+            throw 'Windows Python archive hash mismatch.'
+          }
+          New-Item -ItemType Directory -Path $runtime | Out-Null
+          tar -xzf $archive -C $runtime
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Failed to extract Windows Python.'
+          }
+          (Join-Path $runtime 'python') >> $env:GITHUB_PATH
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - name: Install Inno Setup 6.7.4
+        timeout-minutes: 5
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          $tool = Join-Path $env:RUNNER_TEMP 'eco-inno'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+          if ((Get-FileHash -LiteralPath $setup).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') {
+            throw 'Inno Setup installer hash mismatch.'
+          }
+          $process = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="{0}"' -f $tool) -Wait -PassThru
+          if ($process.ExitCode -ne 0) {
+            throw "Inno Setup installer exited with $($process.ExitCode)."
+          }
+          "ECO_INNO_COMPILER=$(Join-Path $tool 'ISCC.exe')" >> $env:GITHUB_ENV
+      - name: Build Windows installer
+        id: package
+        timeout-minutes: 8
+        run: |
+          ./packaging/windows/build.ps1 -InnoCompiler $env:ECO_INNO_COMPILER
+          $version = python -c "from eco import VERSION; print(VERSION)"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "installer=dist/release/ECO-$version-windows-x64-setup.exe" >> $env:GITHUB_OUTPUT
+      - name: Verify installer, runtime and uninstaller
+        timeout-minutes: 5
+        env:
+          ECO_INSTALLER: ${{ steps.package.outputs.installer }}
+          ECO_VERSION: ${{ steps.package.outputs.version }}
+        run: ./tests/windows-installer.ps1 -Installer $env:ECO_INSTALLER -ExpectedVersion $env:ECO_VERSION
+      - uses: actions/upload-artifact@v7
+        with:
+          name: eco-windows-x64-installer
+          if-no-files-found: error
+          path: |
+            ${{ steps.package.outputs.installer }}
+            dist/release/SHA256SUMS.txt

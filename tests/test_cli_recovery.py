@@ -13,8 +13,14 @@ import unittest
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from queue import Queue
+from unittest.mock import patch
 
 import httpx
+import uvicorn
+
+from eco.__main__ import DesktopServer
+from eco.api import create_app
 
 
 TEST_CREDENTIAL = "synthetic-restore-test"
@@ -92,6 +98,25 @@ def stop(process):
 
 
 class CLIRecoveryTests(unittest.TestCase):
+    def test_desktop_server_opens_its_own_loopback_site(self):
+        with tempfile.TemporaryDirectory() as data, httpx.Client(trust_env=False, timeout=4) as client:
+            server = DesktopServer(uvicorn.Config(
+                create_app(Path(data)), host="127.0.0.1", port=0, log_config=None,
+                loop="asyncio", http="h11", ws="none", lifespan="on", access_log=False,
+            ))
+            opened = Queue()
+            with patch("eco.__main__.webbrowser.open", side_effect=opened.put):
+                worker = threading.Thread(target=server.run, daemon=True)
+                worker.start()
+                try:
+                    address = opened.get(timeout=10)
+                    self.assertTrue(address.startswith("http://127.0.0.1:"))
+                    self.assertIn("data-hologram", client.get(address).raise_for_status().text)
+                finally:
+                    server.should_exit = True
+                    worker.join(timeout=10)
+                    self.assertFalse(worker.is_alive())
+
     def test_background_cli_logs_and_guards_the_data_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

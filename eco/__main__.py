@@ -3,6 +3,8 @@ import errno
 import logging
 import os
 import sys
+import threading
+import webbrowser
 from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 
@@ -39,7 +41,19 @@ def instance_lock(directory):
         yield
 
 
-def run_server(directory, background):
+class DesktopServer(uvicorn.Server):
+    """Open ECO only after its own loopback listener is ready."""
+
+    async def startup(self, sockets=None):
+        await super().startup(sockets)
+        if self.started and not self.should_exit:
+            port = self.servers[0].sockets[0].getsockname()[1]
+            address = f"http://127.0.0.1:{port}/"
+            print(f"ECO: {address}  |  Ctrl+C to stop.", flush=True)
+            threading.Thread(target=webbrowser.open, args=(address,), daemon=True).start()
+
+
+def run_server(directory, background, open_browser=False):
     options = {}
     if background:
         logging.basicConfig(
@@ -65,11 +79,19 @@ def run_server(directory, background):
         return 1
 
     try:
-        uvicorn.run(
+        config = uvicorn.Config(
             create_app(directory), host="127.0.0.1", port=port,
+            loop="asyncio", http="h11", ws="none", lifespan="on",
             access_log=False, proxy_headers=False, timeout_graceful_shutdown=5,
             **options,
         )
+        server = DesktopServer(config) if open_browser else uvicorn.Server(config)
+        try:
+            server.run()
+        except KeyboardInterrupt:
+            pass
+        if not server.started:
+            return 1
     except Exception as error:
         if not background:
             raise
@@ -78,15 +100,16 @@ def run_server(directory, background):
     return 0
 
 
-def main():
-    parser = argparse.ArgumentParser(prog="python -m eco")
+def main(*, open_browser=False):
+    parser = argparse.ArgumentParser(prog="ECO" if open_browser else "python -m eco")
     parser.add_argument("--background", action="store_true", help="Write status to a local rotating log")
+    parser.add_argument("--no-browser", action="store_true", help="Run without opening a browser window")
     args = parser.parse_args()
     load_dotenv(".env")
     directory = data_directory()
     try:
         with instance_lock(directory):
-            return run_server(directory, args.background)
+            return run_server(directory, args.background, open_browser and not args.no_browser and not args.background)
     except InstanceInUse:
         if sys.stderr is not None:
             print("ECO is already running for this data directory.", file=sys.stderr)

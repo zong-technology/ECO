@@ -2,7 +2,15 @@
 
 ECO 是独立运行的个人 AI 智能管家。V0.1.0 Alpha 提供文本对话、长期记忆、个性设置和本地数据管理。ECO 自己保存会话、记忆和个性，配置的外部模型提供推理。
 
-## 安装与启动
+## Windows 安装版
+
+1. 从 [GitHub Releases](https://github.com/zong-technology/ECO/releases/tag/v0.1.0-alpha.1) 下载 `ECO-0.1.0-alpha.1-windows-x64-setup.exe`。这是 Windows x64 测试版，随包附带 Python 运行环境。
+2. 运行安装程序，安装完成后从开始菜单打开 **ECO**。本机服务就绪后会打开默认浏览器。若浏览器未自动打开，可访问 `http://127.0.0.1:8000`。在 ECO 控制台按 Ctrl+C 停止服务。
+3. 可以先打开「对话 → 连续语音」查看 3D 全息形象。测试聊天需先配置并授权自己的模型。测试语音还需浏览器支持本机识别和本地音源。
+
+若此前从源码启动过 ECO，请先停止该实例。安装版默认复用 `%LOCALAPPDATA%\ECO` 中的资料。更新前先退出 ECO。可在 Windows「设置 → 应用 → 已安装的应用」卸载，数据库、记忆和密钥仍保存在原数据目录。发布页附有 SHA-256 校验文件，安装包尚未进行代码签名。
+
+## 从源码运行
 
 需要 Python 3.12 和浏览器。Windows PowerShell 在仓库根目录执行：
 
@@ -22,7 +30,7 @@ python3.12 -m venv .venv
 
 打开 `http://127.0.0.1:8000`。进程保持运行时可使用界面，按 Ctrl+C 停止。可按需复制配置模板为 `.env`，调整 `ECO_PORT` 和 `ECO_DATA_DIR`。默认数据目录为 Windows `%LOCALAPPDATA%\ECO` 或其他平台 `~/.local/share/eco`。[配置模板](.env.example)
 
-### Windows 登录后后台运行
+### Windows 源码版登录后后台运行
 
 按上面的步骤创建 `.venv` 并安装依赖，然后停止前台 ECO。在仓库根目录用 PowerShell 执行以下命令。`Install` 为当前 Windows 账户注册登录触发器，`Start` 立即请求启动。服务就绪后，浏览器可访问与前台模式相同的本机地址。
 
@@ -39,7 +47,7 @@ python3.12 -m venv .venv
 | `Resume` | 恢复登录自启并立即请求启动 |
 | `Uninstall` | 停止后台进程并移除任务，保留数据库、密钥和配置 |
 
-计划任务使用当前用户的交互会话和普通权限，每个账户注册一个 ECO 后台任务。后台进程使用仓库根目录的 `.env`。在 PowerShell 窗口临时设置的变量不随登录任务保存；要调整后台端口或数据目录，编辑 `.env` 后执行 `Pause` 和 `Resume`。启动日志写入数据目录下的 `eco-background.log`，最多保留两份轮转文件。退出码 `3` 表示已有 ECO 进程正在使用同一数据目录。更新代码或备份前先执行 `Pause`；移动仓库前执行 `Uninstall`，到新位置重新安装。暂停和卸载会中断正在进行的对话，请在对话完成后操作。系统服务注册、登录前运行及安装包留待后续版本。
+计划任务使用当前用户的交互会话和普通权限，每个账户注册一个 ECO 后台任务。后台进程使用仓库根目录的 `.env`。在 PowerShell 窗口临时设置的变量不随登录任务保存；要调整后台端口或数据目录，编辑 `.env` 后执行 `Pause` 和 `Resume`。启动日志写入数据目录下的 `eco-background.log`，最多保留两份轮转文件。退出码 `3` 表示已有 ECO 进程正在使用同一数据目录。更新代码或备份前先执行 `Pause`；移动仓库前执行 `Uninstall`，到新位置重新安装。暂停和卸载会中断正在进行的对话，请在对话完成后操作。Windows 安装版通过开始菜单手动启动。
 
 ## 首次聊天
 
@@ -107,6 +115,6 @@ python -m tests.browser_smoke
 
 浏览器测试启动 ECO 与仅供测试的环回合成供应商，使用临时数据目录，截图默认写入 `artifacts/`。可设 `ECO_SCREENSHOTS` 更改输出位置或设 `ECO_CHROMIUM` 指定已有的 Chromium。核心测试含独立进程启动、重启及数据目录备份恢复检查，可单独运行 `python -m unittest tests.test_cli_recovery -v`。核心测试和浏览器测试均使用测试凭证，不请求真实模型供应商。浏览器语音回归用例使用模拟音源和识别回调。设备验证需要相应的本地语音包和麦克风。
 
-Windows CI 通过 `tests/windows-background.ps1` 在临时目录验证任务注册、运行、暂停、恢复和卸载，确认服务可访问且原待办仍可读取。适合在未注册 ECO 任务的隔离 Windows 环境运行。
+Windows CI 通过 `tests/windows-background.ps1` 验证源码版计划任务。安装包任务使用 `tests/windows-installer.ps1` 在单独的 Windows 运行器验证安装、启动、覆盖安装、待办读回和卸载保留数据。测试使用临时程序和数据目录。
 
 仓库开发规则见 [AGENTS.md](AGENTS.md)。架构和交付状态见 [系统架构](docs/ARCHITECTURE.md) 和 [项目状态](docs/PROJECT_STATE.md)。

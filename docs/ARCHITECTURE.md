@@ -28,7 +28,9 @@ ECO 优先以 Windows 独立后台服务运行。ECO 本地服务拥有配置、
 
 ## 部署准备
 
-Alpha 支持在 Windows 和 Cloud 以独立 Python 进程运行。Windows 可用 `scripts/eco-background.ps1` 显式注册当前用户的计划任务，在该用户登录时用仓库虚拟环境中的 `pythonw.exe` 启动。计划任务使用普通权限，并记录启用和运行状态。暂停会禁用触发器并停止进程，恢复会重新启用并启动，卸载只移除计划任务。系统服务托管与安装升级留待后续验证。[技术决策](DECISIONS.md)
+Alpha 支持用 Python 直接运行，也提供 Windows x64 用户级安装包。安装版随程序附带运行环境和 Web 资源，通过开始菜单手动启动。服务完成环回绑定后打开浏览器。默认程序目录为 `%LOCALAPPDATA%\Programs\ECO`，数据仍由 `%LOCALAPPDATA%\ECO` 管理，卸载程序会保留资料。
+
+源码版可通过 `scripts/eco-background.ps1` 显式注册当前用户的计划任务，在该用户登录时用仓库虚拟环境中的 `pythonw.exe` 启动。计划任务使用普通权限，暂停会禁用触发器并停止进程，恢复会重新启用并启动，卸载只移除计划任务。[技术决策](DECISIONS.md)
 
 前台入口和后台任务读取相同的 `.env` 和数据目录配置。服务入口在打开数据库前获取数据目录的独占文件锁，进程退出时由系统释放。后台启动及运行异常写入数据目录内可轮转的 `eco-background.log`，访问日志保持关闭。
 

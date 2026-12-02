@@ -8,6 +8,8 @@ __pycache__/
 .eco/
 data/
 artifacts/
+/build/
+/dist/
 *.db
 *.db-*
 *.sqlite*
