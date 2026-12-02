@@ -77,21 +77,30 @@
             <p role="status"></p>
             <button class="quiet" type="button" hidden></button>
           </div>
-          <section id="voice-controls" aria-label="本机连续语音" aria-describedby="voice-disclosure" hidden>
-            <div class="voice-head">
-              <h3>本机连续语音</h3>
-              <label>语言
-                <select aria-label="连续语音语言">
-                  <option value="zh-CN">普通话</option>
-                  <option value="en-US">英语</option>
-                </select>
-              </label>
-            </div>
-            <p id="voice-disclosure">音频留在本机。开始后，识别出的文字会自动发给 <strong data-voice-provider>当前已授权模型</strong>。</p>
-            <p role="status"></p>
-            <div class="voice-actions">
-              <button class="primary" type="button" data-voice-action hidden></button>
-              <button class="quiet" type="button" data-voice-end>结束语音</button>
+          <section id="voice-controls" aria-label="本机连续语音" aria-describedby="voice-disclosure" data-voice-phase="idle" hidden>
+            <figure class="voice-hologram" data-hologram-renderer="static">
+              <div class="hologram-view" data-hologram-view role="group" tabindex="0" aria-label="ECO 全息形象，使用方向键旋转，按 Home 键重置">
+                <canvas data-hologram aria-hidden="true"></canvas>
+                <span class="hologram-fallback" data-hologram-fallback aria-hidden="true">✦</span>
+              </div>
+              <figcaption class="hologram-hint">拖动旋转 · 方向键调整</figcaption>
+            </figure>
+            <div class="voice-settings">
+              <div class="voice-head">
+                <h3>本机连续语音</h3>
+                <label>语言
+                  <select aria-label="连续语音语言">
+                    <option value="zh-CN">普通话</option>
+                    <option value="en-US">英语</option>
+                  </select>
+                </label>
+              </div>
+              <p id="voice-disclosure">音频留在本机。开始后，识别出的文字会自动发给 <strong data-voice-provider>当前已授权模型</strong>。</p>
+              <p role="status"></p>
+              <div class="voice-actions">
+                <button class="primary" type="button" data-voice-action hidden></button>
+                <button class="quiet" type="button" data-voice-end>结束语音</button>
+              </div>
             </div>
           </section>
           <div class="proposal-option">

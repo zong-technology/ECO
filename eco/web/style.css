@@ -97,10 +97,60 @@ main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .dictation-controls { margin: 0 0 9px; padding: 8px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 .dictation-controls [role=status] { flex: 1 1 180px; }
 .dictation-controls select { margin-left: 4px; }
-#voice-controls { display: grid; gap: 7px; margin: 0 0 9px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+#voice-controls { display: grid; grid-template-columns: minmax(0, 230px) minmax(0, 1fr); align-items: center; gap: 15px; margin: 0 0 9px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 #voice-controls h3 { font-size: 15px; }
 #voice-controls p { color: var(--muted); font-size: 13px; }
-#voice-controls [role=status] { color: var(--text); }
+#voice-controls [role=status] { color: var(--text); font-weight: 600; }
+.voice-settings { display: grid; min-width: 0; gap: 7px; }
+.voice-hologram { min-width: 0; margin: 0; }
+.hologram-view {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 5 / 4;
+  overflow: hidden;
+  touch-action: pan-y;
+  border: 1px solid #25485b;
+  border-radius: 9px;
+  background:
+    radial-gradient(ellipse at 50% 70%, #10435578, transparent 73%),
+    repeating-linear-gradient(0deg, #6bdac20b 0 1px, transparent 1px 16px),
+    repeating-linear-gradient(90deg, #6bdac20b 0 1px, transparent 1px 16px),
+    #08131e;
+}
+.hologram-view:focus-visible { outline-color: #72f2d6; outline-offset: 2px; }
+.hologram-view canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; }
+.voice-hologram[data-hologram-renderer="canvas"] .hologram-view { cursor: grab; }
+.voice-hologram[data-hologram-renderer="canvas"] .hologram-view:active { cursor: grabbing; }
+.voice-hologram[data-hologram-renderer="canvas"] [data-hologram-fallback],
+.voice-hologram:not([data-hologram-renderer="canvas"]) :is(canvas, .hologram-hint) { display: none; }
+.hologram-hint { margin-top: 4px; color: var(--subtle); text-align: center; font-size: 11px; }
+.hologram-fallback {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 39%;
+  aspect-ratio: 1;
+  margin-bottom: 16%;
+  border: 1px solid #8feee4a1;
+  border-radius: 50%;
+  color: #c6fff3;
+  font-size: clamp(19px, 4vw, 33px);
+  background: radial-gradient(circle at 50% 35%, #57a8a5, #0d3147 76%);
+  box-shadow: 0 0 20px #5cfee745, inset 0 0 12px #73f6db40;
+}
+.hologram-fallback::after {
+  position: absolute;
+  top: 125%;
+  left: -35%;
+  width: 170%;
+  height: 23%;
+  border: 1px solid #75eadf91;
+  border-radius: 50%;
+  box-shadow: 0 0 12px #5cfee73c, inset 0 0 8px #5cfee73c;
+  content: "";
+}
 .voice-head, .voice-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 .voice-head { justify-content: space-between; }
 .voice-head label { color: var(--muted); font-size: 13px; }
@@ -149,10 +199,15 @@ dialog::backdrop { background: #03080bb0; }
   .topline, .model-picker > span { display: none; }
   .model-picker select { max-width: 140px; }
   .compose-area { padding-bottom: 8px; }
+  #voice-controls { grid-template-columns: clamp(82px, 31vw, 180px) minmax(0, 1fr); gap: 10px; }
 }
 @media (max-width: 420px) {
   .form-grid { grid-template-columns: 1fr; }
   .suggestions button { font-size: 13px; }
   .compose-actions { justify-content: flex-end; }
   .compose-actions span { flex-basis: 100%; padding-left: 0; }
+  #voice-controls { padding: 8px; }
+  .hologram-view { aspect-ratio: 4 / 5; }
+  .voice-head, .voice-actions { gap: 5px; }
+  .voice-actions button { padding: 7px 9px; font-size: 13px; }
 }

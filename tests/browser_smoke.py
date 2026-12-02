@@ -446,7 +446,10 @@ SYNTHETIC_READING = """
         };
         Object.defineProperty(window, "speechSynthesis", {value: {
           getVoices: () => readingTest.voices,
-          speak: (utterance) => { readingTest.spoken.push(utterance); utterance.onstart(); },
+          speak: (utterance) => {
+            readingTest.spoken.push(utterance);
+            if (!readingTest.deferStart) utterance.onstart();
+          },
           cancel: () => { readingTest.stops += 1; },
         }});
         Object.defineProperty(window, "SpeechSynthesisUtterance", {value: class {
@@ -668,9 +671,10 @@ def test_continuous_voice(browser, origin, store, artifacts):
     conversation = store.create_conversation()
     store.append_message(conversation["id"], "user", "测试连续语音")
     store.append_message(conversation["id"], "assistant", "随时可以切回文字。")
-    page = browser.new_page(viewport={"width": 1280, "height": 900})
+    page = browser.new_page(viewport={"width": 1280, "height": 900}, reduced_motion="reduce")
     page.add_init_script(SYNTHETIC_READING + SYNTHETIC_DICTATION + """
         dictationTest.availability["zh-CN"] = "available";
+        readingTest.deferStart = true;
     """)
     sent = []
     errors = []
@@ -692,17 +696,54 @@ def test_continuous_voice(browser, origin, store, artifacts):
     start = panel.get_by_role("button", name="开始语音对话", exact=True)
     interrupt = panel.get_by_role("button", name="打断回复", exact=True)
     resume = panel.get_by_role("button", name="继续语音", exact=True)
+    hologram = panel.locator("figure.voice-hologram")
+    hologram_view = hologram.locator("[data-hologram-view]")
+    canvas = hologram.locator("canvas[data-hologram]")
     draft = page.locator("#chat-input")
     draft.fill("我还没发送的草稿")
     expect(panel).to_be_hidden()
+    expect(hologram).to_be_hidden()
     assert page.evaluate("dictationTest.sessions.length") == 0
     toggle.click()
     expect(start).to_be_enabled()
     expect(panel.get_by_label("连续语音语言")).to_have_value("zh-CN")
+    expect(panel).to_have_attribute("data-voice-phase", "idle")
+    expect(hologram).to_have_attribute("data-hologram-renderer", "canvas")
+    expect(canvas).to_be_visible()
     assert page.evaluate("dictationTest.sessions.length") == 0
+
+    def model_frame():
+        return canvas.evaluate("""async canvas => {
+            await new Promise(requestAnimationFrame);
+            await new Promise(requestAnimationFrame);
+            const context = canvas.getContext('2d');
+            const colors = new Uint32Array(context.getImageData(0, 0, canvas.width, canvas.height).data.buffer);
+            const distinct = new Set(colors).size;
+            return {distinct, image: canvas.toDataURL()};
+        }""")
+
+    idle_frame = model_frame()
+    assert idle_frame["distinct"] > 4, "The projection canvas was blank"
+    assert model_frame()["image"] == idle_frame["image"], "The projection moved under reduced motion"
+    hologram_view.focus()
+    expect(hologram_view).to_be_focused()
+    hologram_view.press("ArrowRight")
+    assert model_frame()["image"] != idle_frame["image"], "ArrowRight did not rotate the model"
+    hologram_view.press("Home")
+    assert model_frame()["image"] == idle_frame["image"], "Home did not reset the model view"
+    frame = hologram_view.bounding_box()
+    assert frame is not None
+    x, y = frame["x"] + frame["width"] / 2, frame["y"] + frame["height"] / 2
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 24, y + 16, steps=4)
+    page.mouse.up()
+    assert model_frame()["image"] != idle_frame["image"], "Dragging did not rotate the model"
+    hologram_view.press("Home")
 
     start.click()
     expect(status).to_contain_text("正在听你说话")
+    expect(panel).to_have_attribute("data-voice-phase", "listening")
     assert page.evaluate("dictationTest.sessions.map(({lang, processLocally}) => ({lang, processLocally}))") == [
         {"lang": "zh-CN", "processLocally": True},
     ]
@@ -728,11 +769,19 @@ def test_continuous_voice(browser, origin, store, artifacts):
         return payload["text"]
 
     assert finish_speaking(None) == "请提议一条待办，这是语音测试。"
+    expect(status).to_contain_text("正在准备本机朗读")
+    expect(panel).to_have_attribute("data-voice-phase", "thinking")
+    page.evaluate("() => { readingTest.deferStart = false; readingTest.spoken.at(-1).onstart(); }")
     expect(status).to_contain_text("正在本机朗读")
+    expect(panel).to_have_attribute("data-voice-phase", "speaking")
+    speaking_frame = model_frame()
+    assert speaking_frame["image"] != idle_frame["image"], "Speaking did not change the projection"
+    assert model_frame()["image"] == speaking_frame["image"], "Speaking animated under reduced motion"
     expect(page.get_by_role("region", name="新增本机待办")).to_have_count(0)
     assert page.evaluate("dictationTest.sessions.length") == 1
     assert page.evaluate("readingTest.spoken.at(-1).voice.name") == "Local Chinese"
     page.screenshot(path=artifacts / "eco-continuous-voice.png")
+    hologram.screenshot(path=artifacts / "eco-voice-hologram.png")
     page.evaluate("""
         () => {
           for (let index = 0; index < readingTest.spoken.length && index < 20; index++) {
@@ -750,6 +799,7 @@ def test_continuous_voice(browser, origin, store, artifacts):
     page.evaluate("() => { window.endInterruptedSpeech = readingTest.spoken.at(-1).onend; }")
     interrupt.click()
     expect(status).to_contain_text("语音已暂停")
+    expect(panel).to_have_attribute("data-voice-phase", "paused")
     assert page.evaluate("readingTest.stops") > before_interrupt
     page.evaluate("window.endInterruptedSpeech()")
     expect(status).to_contain_text("语音已暂停")
@@ -759,6 +809,7 @@ def test_continuous_voice(browser, origin, store, artifacts):
     expect(status).to_contain_text("正在听你说话")
     assert finish_speaking("请发一段长回答，测试语音打断。") == "请发一段长回答，测试语音打断。"
     expect(status).to_contain_text("正在生成回复")
+    expect(panel).to_have_attribute("data-voice-phase", "thinking")
     spoken = page.evaluate("readingTest.spoken.length")
     interrupt.click()
     expect(status).to_contain_text("语音已暂停")
@@ -783,6 +834,7 @@ def test_continuous_voice(browser, origin, store, artifacts):
         }
     """)
     expect(panel).to_be_hidden()
+    expect(hologram).to_be_hidden()
     assert page.evaluate("dictationTest.sessions.at(-1).aborted")
     assert len(sent) == 3, sent
     expect(draft).to_have_value("我还没发送的草稿")
@@ -796,12 +848,14 @@ def test_continuous_voice(browser, origin, store, artifacts):
     page.close()
 
     mobile = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+    mobile.on("pageerror", lambda error: errors.append(str(error)))
     mobile.add_init_script(SYNTHETIC_READING + SYNTHETIC_DICTATION + """
         dictationTest.availability["zh-CN"] = "available";
         window.testLocalVoices = readingTest.voices;
         readingTest.voices = [];
     """)
     mobile.goto(origin, wait_until="networkidle")
+    mobile.get_by_role("button", name="切换深浅主题").click()
     mobile.get_by_role("button", name="连续语音", exact=True).click()
     mobile_panel = mobile.get_by_role("region", name="本机连续语音")
     expect(mobile_panel.get_by_role("status")).to_contain_text("未找到所选语言的本地音源")
@@ -809,12 +863,47 @@ def test_continuous_voice(browser, origin, store, artifacts):
     mobile.evaluate("readingTest.voices = testLocalVoices")
     mobile_panel.get_by_label("连续语音语言").select_option("en-US")
     expect(mobile_panel.get_by_role("button", name="开始语音对话")).to_be_enabled()
+    expect(mobile_panel.locator("canvas[data-hologram]")).to_be_in_viewport()
     assert mobile.evaluate("document.documentElement.scrollWidth") <= 390
     mobile.screenshot(path=artifacts / "eco-continuous-voice-mobile.png")
+    mobile_panel.get_by_role("button", name="开始语音对话").click()
+    expect(mobile_panel).to_have_attribute("data-voice-phase", "listening")
+    mobile_canvas = mobile_panel.locator("canvas[data-hologram]")
+    assert mobile_canvas.evaluate("""async canvas => {
+        await new Promise(requestAnimationFrame);
+        const first = canvas.toDataURL();
+        await new Promise(resolve => setTimeout(resolve, 180));
+        return canvas.toDataURL() !== first;
+    }"""), "The active hologram did not animate"
     mobile_panel.get_by_role("button", name="结束语音").click()
     expect(mobile_panel).to_be_hidden()
-    assert mobile.evaluate("dictationTest.sessions.length") == 0
+    assert mobile.evaluate("dictationTest.sessions.length === 1 && dictationTest.sessions[0].aborted")
     mobile.close()
+
+    fallback = browser.new_page(viewport={"width": 390, "height": 844})
+    fallback.on("pageerror", lambda error: errors.append(str(error)))
+    fallback.add_init_script("""
+        for (const name of ['SpeechRecognition', 'webkitSpeechRecognition']) {
+            Object.defineProperty(window, name, { value: undefined });
+        }
+        const getContext = HTMLCanvasElement.prototype.getContext;
+        HTMLCanvasElement.prototype.getContext = function (...args) {
+            if (this.hasAttribute('data-hologram')) return null;
+            return getContext.apply(this, args);
+        };
+    """)
+    fallback.goto(origin, wait_until="networkidle")
+    fallback.get_by_role("button", name="连续语音", exact=True).click()
+    fallback_panel = fallback.get_by_role("region", name="本机连续语音")
+    fallback_hologram = fallback_panel.locator("figure.voice-hologram")
+    expect(fallback_hologram).to_be_visible()
+    expect(fallback_hologram).to_have_attribute("data-hologram-renderer", "static")
+    expect(fallback_hologram.locator("[data-hologram-fallback]")).to_be_visible()
+    expect(fallback_hologram.locator("canvas[data-hologram]")).to_be_hidden()
+    expect(fallback_panel.get_by_role("button", name="开始语音对话")).to_be_hidden()
+    expect(fallback.locator("#chat-input")).to_be_visible()
+    fallback.close()
+    assert not errors, errors
 
 
 def main():

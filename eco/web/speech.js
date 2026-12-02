@@ -33,7 +33,9 @@ export function createReadAloud(controls, reportError) {
     utterance.lang = session.voice.lang;
     const current = () => session === active && session.utterance === utterance;
     utterance.onstart = () => {
-      if (current()) status.textContent = "正在本机朗读";
+      if (!current()) return;
+      status.textContent = "正在本机朗读";
+      if (session.index === 1) session.onStart?.();
     };
     utterance.onend = () => { if (current()) playNext(session); };
     utterance.onerror = () => {
@@ -48,7 +50,7 @@ export function createReadAloud(controls, reportError) {
     }
   }
 
-  function play(text, {onComplete, onError = reportError} = {}) {
+  function play(text, {onStart, onComplete, onError = reportError} = {}) {
     stop();
     const language = /\p{Script=Han}/u.test(text) ? "zh" : "en";
     const voice = localVoice(language);
@@ -62,7 +64,7 @@ export function createReadAloud(controls, reportError) {
     const chunks = (text.match(/[\s\S]{1,180}(?:\s|[。！？.!?])|[\s\S]{1,180}/gu) || [])
       .map((chunk) => chunk.trim()).filter(Boolean);
     if (!chunks.length) { onComplete?.(); return; }
-    active = {voice, chunks, index: 0, onComplete, onError};
+    active = {voice, chunks, index: 0, onStart, onComplete, onError};
     status.textContent = "正在准备本地语音";
     controls.hidden = Boolean(onComplete);
     playNext(active);

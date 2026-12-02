@@ -1,10 +1,12 @@
+import {createHologram} from "./hologram.js";
 import {finalTranscript, localRecognition, recognitionError} from "./local-recognition.js";
 
 const LISTEN_LIMIT_MS = 30_000;
 
 export function createVoiceConversation(panel, toggle, {reading, beforeOpen, submit}) {
   const input = localRecognition();
-  if (!input || !reading.supported) return {supported:false, close() {}, update() {}};
+  const supported = Boolean(input && reading.supported);
+  const hologram = createHologram(panel.querySelector(".voice-hologram"));
 
   const language = panel.querySelector("select");
   const status = panel.querySelector("[role=status]");
@@ -22,8 +24,10 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
     return Boolean(provider) && !busy && !document.hidden;
   }
 
-  function display(message, label, handler, {locked = false, needsModel = false} = {}) {
+  function display(message, label, handler, {locked = false, needsModel = false, phase = "idle"} = {}) {
     status.textContent = message;
+    panel.dataset.voicePhase = phase;
+    hologram.setPhase(phase);
     action.textContent = label || "";
     action.hidden = !handler;
     action.onclick = handler || null;
@@ -48,6 +52,8 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
   function close() {
     if (panel.hidden) return;
     panel.hidden = true;
+    panel.dataset.voicePhase = "idle";
+    hologram.hide();
     toggle.setAttribute("aria-expanded", "false");
     toggle.disabled = busy;
     release();
@@ -56,7 +62,7 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
   function pause(reason = "") {
     if (panel.hidden) return;
     release();
-    display("语音已暂停。" + reason, "继续语音", listen, {needsModel:true});
+    display("语音已暂停。" + reason, "继续语音", listen, {needsModel:true, phase:"paused"});
   }
 
   function checkLocalVoice() {
@@ -67,6 +73,10 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
 
   async function checkLanguage() {
     const pending = ++revision;
+    if (!supported) {
+      display("当前浏览器不支持本机连续语音。仍可使用文字对话。", null, null, {locked:true});
+      return;
+    }
     const lang = language.value;
     display("正在检查本地语音包。");
     let availability;
@@ -96,14 +106,17 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
   async function answer(text, session) {
     const controller = new AbortController();
     request = controller;
-    display("正在生成回复", "打断回复", () => pause(), {locked:true});
+    display("正在生成回复", "打断回复", () => pause(), {locked:true, phase:"thinking"});
     let reply;
     try { reply = await submit(text, controller); } catch { /* Leave the text composer available. */ }
     if (revision !== session) return;
     request = null;
     if (!reply) { pause("可继续语音，或查看对话中的提示。"); return; }
-    display("正在本机朗读", "打断回复", () => pause(), {locked:true});
+    display("正在准备本机朗读。", "打断回复", () => pause(), {locked:true, phase:"thinking"});
     reading.play(reply, {
+      onStart: () => {
+        if (revision === session) display("正在本机朗读", "打断回复", () => pause(), {locked:true, phase:"speaking"});
+      },
       onComplete: () => { if (revision === session) listen(); },
       onError: (message) => { if (revision === session) pause(message); },
     });
@@ -119,7 +132,7 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
     recording = recognition;
     let transcript = "";
     recognition.onstart = () => {
-      if (recording === recognition) display("正在听你说话", "暂停语音", () => pause(), {locked:true});
+      if (recording === recognition) display("正在听你说话", "暂停语音", () => pause(), {locked:true, phase:"listening"});
     };
     recognition.onresult = (event) => {
       if (recording !== recognition) return;
@@ -139,7 +152,7 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
     recognition.onerror = ({error}) => {
       if (recording === recognition) pause(recognitionError(error));
     };
-    display("正在等待麦克风启动。", "暂停语音", () => pause(), {locked:true});
+    display("正在等待麦克风启动。", "暂停语音", () => pause(), {locked:true, phase:"starting"});
     listeningTimer = setTimeout(() => pause("本次听取超时，请继续后再说。"), LISTEN_LIMIT_MS);
     try { recognition.start(); }
     catch (error) { recognition.onerror({error: error.name === "NotAllowedError" ? "not-allowed" : ""}); }
@@ -159,6 +172,7 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
     if (!panel.hidden) { close(); return; }
     beforeOpen();
     panel.hidden = false;
+    hologram.show();
     toggle.setAttribute("aria-expanded", "true");
     void checkLanguage();
   };
@@ -166,5 +180,5 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
   language.onchange = checkLanguage;
   window.addEventListener("pagehide", close);
   document.addEventListener("visibilitychange", () => { if (document.hidden) close(); });
-  return {supported:true, close, update};
+  return {supported, close, update};
 }
