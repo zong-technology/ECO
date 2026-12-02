@@ -35,7 +35,7 @@ Name: "zhcn"; MessagesFile: "{#ChineseMessages}"
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{autoprograms}\ECO"; Filename: "{app}\ECO.exe"; WorkingDir: "{app}"
+Name: "{autoprograms}\ECO"; Filename: "{app}\ECO.exe"; WorkingDir: "{app}"; Check: not WizardNoIcons
 
 [Run]
 Filename: "{app}\ECO.exe"; Description: "{cm:LaunchProgram,ECO}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent unchecked

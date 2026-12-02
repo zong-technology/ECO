@@ -9,7 +9,12 @@ Set-StrictMode -Version Latest
 
 $Installer = (Resolve-Path -LiteralPath $Installer).Path
 $registration = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{59A5BA7B-F670-43B9-85A0-76D59D68C3DF}_is1'
-if (Test-Path -LiteralPath $registration) { throw 'Run this test under a Windows account without an existing ECO installation.' }
+$programs = [Environment]::GetFolderPath('Programs', 'DoNotVerify')
+if (-not $programs) { throw 'Could not locate the current user Start menu Programs folder.' }
+$shortcutPath = Join-Path $programs 'ECO.lnk'
+if ((Test-Path -LiteralPath $registration) -or (Test-Path -LiteralPath $shortcutPath)) {
+    throw 'Run this test under a Windows account without an existing ECO installation or Start menu shortcut.'
+}
 
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ("ECO installer test " + [guid]::NewGuid())
 $installPath = Join-Path $fixture 'Installed application'
@@ -90,7 +95,7 @@ function Uninstall-Eco {
     while ((Test-Path -LiteralPath $uninstaller) -and [DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 200
     }
-    foreach ($entry in @($executable, $uninstaller, $registration)) {
+    foreach ($entry in @($executable, $uninstaller, $registration, $shortcutPath)) {
         if (Test-Path -LiteralPath $entry) { throw "Uninstall left an application entry: $entry" }
     }
 }
@@ -103,10 +108,14 @@ try {
     $listener.Stop()
     $origin = "http://127.0.0.1:$port"
 
-    $installArguments = $silent + @('/SP-', '/NOICONS', ('/DIR="{0}"' -f $installPath))
+    $installArguments = $silent + @('/SP-', ('/DIR="{0}"' -f $installPath))
     Invoke-EcoSetup $Installer $installArguments $installLog
-    foreach ($entry in @($executable, $uninstaller, $registration)) {
+    foreach ($entry in @($executable, $uninstaller, $registration, $shortcutPath)) {
         if (-not (Test-Path -LiteralPath $entry)) { throw "Installation is missing: $entry" }
+    }
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
+    if ($shortcut.TargetPath -ne $executable -or $shortcut.WorkingDirectory -ne $installPath -or $shortcut.Arguments) {
+        throw 'The ECO Start menu shortcut must launch the installed executable from its installation folder.'
     }
 
     $ecoProcess = Start-InstalledEco

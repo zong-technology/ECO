@@ -18,6 +18,7 @@ analysis = Analysis(
         "uvicorn.protocols.http.h11_impl",
         *collect_submodules("tzdata"),
     ],
+    excludes=["setuptools"],
 )
 archive = PYZ(analysis.pure)
 executable = EXE(

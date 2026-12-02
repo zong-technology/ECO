@@ -115,6 +115,13 @@ python -m tests.browser_smoke
 
 浏览器测试启动 ECO 与仅供测试的环回合成供应商，使用临时数据目录，截图默认写入 `artifacts/`。可设 `ECO_SCREENSHOTS` 更改输出位置或设 `ECO_CHROMIUM` 指定已有的 Chromium。核心测试含独立进程启动、重启及数据目录备份恢复检查，可单独运行 `python -m unittest tests.test_cli_recovery -v`。核心测试和浏览器测试均使用测试凭证，不请求真实模型供应商。浏览器语音回归用例使用模拟音源和识别回调。设备验证需要相应的本地语音包和麦克风。
 
-Windows CI 通过 `tests/windows-background.ps1` 验证源码版计划任务。安装包任务使用 `tests/windows-installer.ps1` 在单独的 Windows 运行器验证安装、启动、覆盖安装、待办读回和卸载保留数据。测试使用临时程序和数据目录。
+Windows CI 通过 `tests/windows-background.ps1` 验证源码版计划任务。安装包任务使用 `tests/windows-installer.ps1` 在单独的 Windows 运行器验证安装、开始菜单入口、启动、覆盖安装、待办读回和卸载保留数据。测试使用临时程序和数据目录。
+
+要在 Windows x64 上构建安装包，准备 Python 3.12 x64、PowerShell 7 和 Inno Setup 6.7.4，然后在仓库根目录执行以下命令。生成的安装包和 `SHA256SUMS.txt` 位于 `dist/release/`。发布构建使用 CI 中固定并校验的 Python 和 Inno Setup 安装文件。[构建工作流](.github/workflows/ci.yml)
+
+```powershell
+python -m pip install -r requirements.txt -r requirements-build.txt
+pwsh -File packaging/windows/build.ps1
+```
 
 仓库开发规则见 [AGENTS.md](AGENTS.md)。架构和交付状态见 [系统架构](docs/ARCHITECTURE.md) 和 [项目状态](docs/PROJECT_STATE.md)。

@@ -38,6 +38,8 @@ try {
         throw 'Failed to collect the bundled dependency licenses.'
     }
 
+    Copy-Item -LiteralPath "$PSScriptRoot/runtime-notices.txt" -Destination (Join-Path $bundle 'licenses')
+
     $translationUrl = 'https://raw.githubusercontent.com/jrsoftware/issrc/is-6_7_4/Files/Languages/Unofficial/ChineseSimplified.isl'
     Invoke-WebRequest $translationUrl -OutFile $chineseMessages
     if ((Get-FileHash -LiteralPath $chineseMessages).Hash -ne '7d544b9bb1d142cfa11f2e5d3cc8abe2e55f8e066c5124e3772675aa236e1278') {
