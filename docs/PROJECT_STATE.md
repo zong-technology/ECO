@@ -1,6 +1,6 @@
 # 当前开发状态
 
-ECO V0.1.0 Alpha 已具备本机文本对话、持久化会话、长期记忆、个性设置和本地待办。`0.1.0-alpha.2` 调整了语音舞台、首次配置和安装版启动。此次开发分支为 `feat/eco-alpha`，基于公开仓库 `main` 的 `6a6585b`。三套开发规范仍适用。[上一个公开发布](https://github.com/zong-technology/ECO/releases/tag/v0.1.0-alpha.1)
+ECO V0.1.0 Alpha 已具备本机文本对话、持久化会话、长期记忆、个性设置和本地待办。Windows x64 测试版 `0.1.0-alpha.2` 已于 2026-12-03 发布，版本标签指向 `019f7eb`。此次开发分支为 `feat/eco-alpha`，基于公开仓库 `main` 的 `6a6585b`。三套开发规范仍适用。[GitHub Release](https://github.com/zong-technology/ECO/releases/tag/v0.1.0-alpha.2)
 
 ## 已实现
 
@@ -25,6 +25,7 @@ ECO V0.1.0 Alpha 已具备本机文本对话、持久化会话、长期记忆、
 ## 已验证
 
 - `0.1.0-alpha.2` 在 Cloud Linux 通过 36 项核心回归，包含完整模型地址的连接、环回端口冲突后的服务地址及显式端口行为。Chromium 回归覆盖首次预览无模型时的提示、在对话页完成模型配置与授权、舞台开关及文字草稿恢复。核对了桌面和窄屏截图。
+- `v0.1.0-alpha.2` 标签通过 Windows 安装包、Windows 和 Linux 核心回归及 Chromium 检查。安装包公开下载和 SHA-256 校验通过。[发布验收 CI](https://github.com/zong-technology/ECO/actions/runs/47073995273)
 - `PYTHONTZPATH='' python -m unittest discover -s tests -v` 在 Cloud Linux 通过 34 项测试，新增安装版浏览器入口测试，使用真实环回服务验证启动后打开正确端口。语音 API 回归覆盖正常入库、禁用工具和自动记忆、私密转写拒绝及普通聊天。
 - `python -m tests.browser_smoke` 验证了默认关闭、逐条授权、跨标签页撤销后刷新旧提议、重新开启后仍无法批准旧提议及普通聊天可继续。桌面和 390px 权限界面均已截图检查。
 - 周期提醒和会话切换修复已通过 Windows、Linux 和 Chromium 检查。周期计算使用打包的 IANA 时区数据验证了夏令时切换和错过期次合并。[周期提醒 CI](https://github.com/zong-technology/ECO/actions/runs/46608792095)
