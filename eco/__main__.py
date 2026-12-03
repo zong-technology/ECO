@@ -2,6 +2,7 @@ import argparse
 import errno
 import logging
 import os
+import socket
 import sys
 import threading
 import webbrowser
@@ -13,6 +14,10 @@ from dotenv import load_dotenv
 
 from .api import create_app
 from .store import data_directory
+
+
+LOOPBACK_HOST = "127.0.0.1"
+DEFAULT_PORT = 8000
 
 
 class InstanceInUse(Exception):
@@ -41,19 +46,39 @@ def instance_lock(directory):
         yield
 
 
+@contextmanager
+def desktop_listener(port):
+    with socket.socket() as listener:
+        if os.name == "nt":
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            listener.bind((LOOPBACK_HOST, port))
+        except OSError as error:
+            # Windows can report WSAEACCES for a port held by an exclusive listener.
+            if error.errno != errno.EADDRINUSE and getattr(error, "winerror", None) not in {10013, 10048}:
+                raise
+            listener.bind((LOOPBACK_HOST, 0))
+        yield listener
+
+
 class DesktopServer(uvicorn.Server):
     """Open ECO only after its own loopback listener is ready."""
+
+    def __init__(self, config, *, open_browser=True):
+        super().__init__(config)
+        self.open_browser = open_browser
 
     async def startup(self, sockets=None):
         await super().startup(sockets)
         if self.started and not self.should_exit:
             port = self.servers[0].sockets[0].getsockname()[1]
-            address = f"http://127.0.0.1:{port}/"
+            address = f"http://{LOOPBACK_HOST}:{port}/"
             print(f"ECO: {address}  |  Ctrl+C to stop.", flush=True)
-            threading.Thread(target=webbrowser.open, args=(address,), daemon=True).start()
+            if self.open_browser:
+                threading.Thread(target=webbrowser.open, args=(address,), daemon=True).start()
 
 
-def run_server(directory, background, open_browser=False):
+def run_server(directory, background, *, desktop=False, open_browser=False):
     options = {}
     if background:
         logging.basicConfig(
@@ -66,8 +91,9 @@ def run_server(directory, background, open_browser=False):
         logging.getLogger("httpx").setLevel(logging.WARNING)
         options["log_config"] = None
 
+    configured_port = os.getenv("ECO_PORT")
     try:
-        port = int(os.getenv("ECO_PORT", "8000"))
+        port = DEFAULT_PORT if configured_port is None else int(configured_port)
         if not 0 <= port <= 65535:
             raise ValueError
     except ValueError:
@@ -80,14 +106,18 @@ def run_server(directory, background, open_browser=False):
 
     try:
         config = uvicorn.Config(
-            create_app(directory), host="127.0.0.1", port=port,
+            create_app(directory), host=LOOPBACK_HOST, port=port,
             loop="asyncio", http="h11", ws="none", lifespan="on",
             access_log=False, proxy_headers=False, timeout_graceful_shutdown=5,
             **options,
         )
-        server = DesktopServer(config) if open_browser else uvicorn.Server(config)
+        server = DesktopServer(config, open_browser=open_browser) if desktop else uvicorn.Server(config)
         try:
-            server.run()
+            if desktop and configured_port is None:
+                with desktop_listener(port) as listener:
+                    server.run(sockets=[listener])
+            else:
+                server.run()
         except KeyboardInterrupt:
             pass
         if not server.started:
@@ -109,7 +139,10 @@ def main(*, open_browser=False):
     directory = data_directory()
     try:
         with instance_lock(directory):
-            return run_server(directory, args.background, open_browser and not args.no_browser and not args.background)
+            return run_server(
+                directory, args.background, desktop=open_browser and not args.background,
+                open_browser=not args.no_browser,
+            )
     except InstanceInUse:
         if sys.stderr is not None:
             print("ECO is already running for this data directory.", file=sys.stderr)

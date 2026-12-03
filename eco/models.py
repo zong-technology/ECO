@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -129,7 +130,10 @@ class OpenAICompatible:
                 async with httpx.AsyncClient(
                     transport=transport, follow_redirects=False, trust_env=False, timeout=config["timeout"],
                 ) as client:
-                    endpoint = f'{config["base_url"]}/chat/completions'
+                    endpoint = config["base_url"].rstrip("/")
+                    suffix = "/chat/completions"
+                    if not urlsplit(endpoint).path.endswith(suffix):
+                        endpoint += suffix
                     # Some compatible providers stream without supporting usage metadata.
                     for attempt in range(2 if stream else 1):
                         async with client.stream("POST", endpoint, json=payload, headers=headers) as response:

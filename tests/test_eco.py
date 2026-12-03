@@ -577,6 +577,32 @@ class AppTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 422)
         self.assertEqual(self.client.get("/api/tasks").json()["items"], [task])
 
+    def test_provider_accepts_base_and_full_chat_completions_urls(self):
+        base = "https://model.example/gateway/v1"
+        endpoint = f"{base}/chat/completions"
+        for address in (base, endpoint, endpoint + "/"):
+            with self.subTest(address=address):
+                provider_id = self.configure(base_url=address)
+                path = f"/api/providers/{provider_id}"
+                probe = self.client.post(f"{path}/test").raise_for_status()
+                self.assertEqual(probe.json(), {"ok": True})
+                self.client.put(f"{path}/default").raise_for_status()
+                result = self.turn(self.conversation(), text="你好")
+                self.assertEqual(result[-1]["status"], "complete")
+                probe_request, chat_request = self.requests[-2:]
+                for request, payload in (probe_request, chat_request):
+                    self.assertEqual(str(request.url), endpoint)
+                    self.assertEqual(request.headers["Authorization"], "Bearer synthetic-test-credential")
+                    self.assertNotIn("synthetic-test-credential", str(payload))
+
+        self.mode = "redirect"
+        calls = len(self.requests)
+        response = self.client.post(f"{path}/test")
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("synthetic-test-credential", response.text)
+        self.assertEqual(len(self.requests), calls + 1)
+        self.assertEqual(str(self.requests[-1][0].url), endpoint)
+
     def test_full_turn_persists_after_restart_and_model_switch(self):
         first = self.configure()
         second = self.configure(name="第二供应商", model="other", stream=False)
@@ -723,7 +749,15 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/status", headers={"X-ECO-Request": ""}).status_code, 403)
         self.assertEqual(self.client.get("/api/status", headers={"Origin": "https://other.example"}).status_code, 403)
         self.assertEqual(self.client.get("/", headers={"Host": "unsafe.example"}).status_code, 403)
-        self.assertEqual(self.client.post("/api/providers", json=provider(base_url="http://example.com")).status_code, 422)
+        for address in (
+            "http://example.com",
+            "http://example.com/v1/chat/completions",
+            "https://user:password@model.example/v1/chat/completions",
+            "https://model.example/v1/chat/completions?key=credential",
+        ):
+            with self.subTest(address=address):
+                response = self.client.post("/api/providers", json=provider(base_url=address))
+                self.assertEqual(response.status_code, 422)
         provider_id = self.configure(authorized=False)
         self.assertNotIn("synthetic-test-credential", self.client.get("/api/providers").text)
         self.assertEqual(self.client.post(f"/api/providers/{provider_id}/test").status_code, 403)

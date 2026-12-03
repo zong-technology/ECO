@@ -3,7 +3,7 @@ import {finalTranscript, localRecognition, recognitionError} from "./local-recog
 
 const LISTEN_LIMIT_MS = 30_000;
 
-export function createVoiceConversation(panel, toggle, {reading, beforeOpen, submit}) {
+export function createVoiceConversation(panel, toggle, {reading, beforeOpen, onClose, configureModel, submit}) {
   const input = localRecognition();
   const supported = Boolean(input && reading.supported);
   const hologram = createHologram(panel.querySelector(".voice-hologram"));
@@ -12,6 +12,9 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
   const status = panel.querySelector("[role=status]");
   const action = panel.querySelector("[data-voice-action]");
   const providerName = panel.querySelector("[data-voice-provider]");
+  const disclosure = panel.querySelector("#voice-disclosure");
+  const setup = panel.querySelector("#voice-model-setup");
+  const exit = panel.querySelector("[data-voice-end]");
   let provider = null;
   let busy = false;
   let requiresReady = false;
@@ -19,6 +22,7 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
   let recording = null;
   let listeningTimer;
   let request;
+  let opener;
 
   function readyToListen() {
     return Boolean(provider) && !busy && !document.hidden;
@@ -57,6 +61,13 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
     toggle.setAttribute("aria-expanded", "false");
     toggle.disabled = busy;
     release();
+    onClose();
+  }
+
+  function returnToChat() {
+    close();
+    if (opener?.getClientRects().length && !opener.disabled) opener.focus();
+    else if (!toggle.disabled) toggle.focus();
   }
 
   function pause(reason = "") {
@@ -75,6 +86,10 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
     const pending = ++revision;
     if (!supported) {
       display("当前浏览器不支持本机连续语音。仍可使用文字对话。", null, null, {locked:true});
+      return;
+    }
+    if (!provider) {
+      display("配置并授权聊天模型后，即可检查本机语音并开始对话。", null, null, {locked:true});
       return;
     }
     const lang = language.value;
@@ -159,26 +174,38 @@ export function createVoiceConversation(panel, toggle, {reading, beforeOpen, sub
   }
 
   function update(nextProvider, nextBusy) {
-    if (nextProvider?.id !== provider?.id) close();
+    const changed = nextProvider?.id !== provider?.id;
+    if (provider && changed) close();
     provider = nextProvider;
     busy = nextBusy;
     toggle.disabled = busy && panel.hidden;
     action.disabled = requiresReady && !readyToListen();
-    providerName.textContent = provider?.name || "当前已授权模型（请先配置）";
+    if (setup === document.activeElement && provider) exit.focus();
+    providerName.textContent = provider?.name || "";
+    disclosure.hidden = !provider;
+    setup.hidden = !supported || Boolean(provider);
+    if (changed && !panel.hidden) void checkLanguage();
   }
 
-  toggle.hidden = false;
-  toggle.onclick = () => {
-    if (!panel.hidden) { close(); return; }
+  function open(source) {
+    if (busy || !panel.hidden) return;
+    opener = source;
     beforeOpen();
     panel.hidden = false;
     hologram.show();
     toggle.setAttribute("aria-expanded", "true");
+    exit.focus();
     void checkLanguage();
-  };
-  panel.querySelector("[data-voice-end]").onclick = close;
+  }
+  toggle.hidden = false;
+  toggle.onclick = () => open(toggle);
+  exit.onclick = returnToChat;
+  setup.onclick = configureModel;
+  panel.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") returnToChat();
+  });
   language.onchange = checkLanguage;
   window.addEventListener("pagehide", close);
   document.addEventListener("visibilitychange", () => { if (document.hidden) close(); });
-  return {supported, close, update};
+  return {supported, close, open, update};
 }

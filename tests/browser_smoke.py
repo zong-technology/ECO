@@ -88,6 +88,7 @@ def mock_provider():
 def test_browser(browser, origin, provider_url, cancelled, artifacts):
     context = browser.new_context(viewport={"width": 1400, "height": 920}, timezone_id="UTC")
     page = context.new_page()
+    page.add_init_script(SYNTHETIC_READING + SYNTHETIC_DICTATION + 'dictationTest.availability["zh-CN"] = "available";')
     page.add_init_script("""
         window.notificationTest = {permissionRequests:0, notifications:[]};
         window.Notification = class {
@@ -112,6 +113,20 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
     expect(page.locator("#service-status")).to_have_text("本地服务在线")
     expect(page.locator("#send")).to_be_disabled()
     page.screenshot(path=artifacts / "eco-alpha-desktop.png")
+
+    avatar_preview = page.get_by_role("button", name="预览全息形象")
+    avatar_preview.click()
+    stage = page.get_by_role("region", name="本机连续语音")
+    expect(stage.get_by_role("status")).to_contain_text("配置并授权聊天模型后")
+    expect(stage.get_by_role("button", name="开始语音对话")).to_be_hidden()
+    expect(stage.locator("canvas")).to_be_in_viewport()
+    assert page.evaluate("dictationTest.checks.length + dictationTest.sessions.length") == 0
+    stage.get_by_role("button", name="配置聊天模型").click()
+    expect(page.get_by_role("dialog", name="模型配置")).to_be_visible()
+    page.get_by_role("button", name="取消", exact=True).click()
+    expect(stage).to_be_visible()
+    stage.get_by_role("button", name="返回文字对话").click()
+    expect(avatar_preview).to_be_focused()
 
     page.locator("#navigation [data-view=tasks]").click()
     page.get_by_role("button", name="新建待办").click()
@@ -223,15 +238,21 @@ def test_browser(browser, origin, provider_url, cancelled, artifacts):
 
     page.locator("#navigation [data-view=chat]").click()
     page.get_by_role("button", name="配置聊天模型").click()
-    page.get_by_role("button", name="添加模型").click()
     form = page.locator("#provider-form")
     form.locator("[name=name]").fill("测试供应商（模拟）")
     form.locator("[name=model]").fill("echo-test")
-    form.locator("[name=base_url]").fill(provider_url + "/v1")
+    form.locator("[name=base_url]").fill(provider_url + "/v1/chat/completions")
     form.locator("[name=api_key]").fill("synthetic-in-browser")
+    form.get_by_role("button", name="保存模型").click()
+    expect(page.locator("#send")).to_be_disabled()
+    page.get_by_role("button", name="授权模型请求").click()
+    expect(form.locator("[name=model]")).to_have_value("echo-test")
+    expect(form.locator("[name=api_key]")).to_be_empty()
     form.locator("[name=authorized]").check()
     form.get_by_role("button", name="保存模型").click()
     expect(page.locator("#notice")).to_have_text("模型配置已保存。")
+    expect(page.locator("#send")).to_be_enabled()
+    page.locator("#navigation [data-view=models]").click()
     page.get_by_role("button", name="测试连接").click()
     expect(page.locator("#notice")).to_contain_text("模型连接成功")
 
@@ -706,6 +727,8 @@ def test_continuous_voice(browser, origin, store, artifacts):
     assert page.evaluate("dictationTest.sessions.length") == 0
     toggle.click()
     expect(start).to_be_enabled()
+    expect(draft).to_be_hidden()
+    expect(panel.get_by_role("button", name="返回文字对话")).to_be_focused()
     expect(panel.get_by_label("连续语音语言")).to_have_value("zh-CN")
     expect(panel).to_have_attribute("data-voice-phase", "idle")
     expect(hologram).to_have_attribute("data-hologram-renderer", "canvas")
@@ -875,7 +898,7 @@ def test_continuous_voice(browser, origin, store, artifacts):
         await new Promise(resolve => setTimeout(resolve, 180));
         return canvas.toDataURL() !== first;
     }"""), "The active hologram did not animate"
-    mobile_panel.get_by_role("button", name="结束语音").click()
+    mobile_panel.get_by_role("button", name="返回文字对话").click()
     expect(mobile_panel).to_be_hidden()
     assert mobile.evaluate("dictationTest.sessions.length === 1 && dictationTest.sessions[0].aborted")
     mobile.close()
@@ -901,6 +924,8 @@ def test_continuous_voice(browser, origin, store, artifacts):
     expect(fallback_hologram.locator("[data-hologram-fallback]")).to_be_visible()
     expect(fallback_hologram.locator("canvas[data-hologram]")).to_be_hidden()
     expect(fallback_panel.get_by_role("button", name="开始语音对话")).to_be_hidden()
+    expect(fallback.locator("#chat-input")).to_be_hidden()
+    fallback_panel.get_by_role("button", name="返回文字对话").press("Escape")
     expect(fallback.locator("#chat-input")).to_be_visible()
     fallback.close()
     assert not errors, errors

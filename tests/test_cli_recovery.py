@@ -117,6 +117,63 @@ class CLIRecoveryTests(unittest.TestCase):
                     worker.join(timeout=10)
                     self.assertFalse(worker.is_alive())
 
+    def test_desktop_uses_another_port_only_when_default_is_occupied(self):
+        with tempfile.TemporaryDirectory() as temporary, socket.socket() as occupied, httpx.Client(
+            trust_env=False, timeout=4,
+        ) as client:
+            if os.name == "nt":
+                occupied.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            occupied.bind(("127.0.0.1", 0))
+            occupied.listen()
+            occupied_port = occupied.getsockname()[1]
+
+            directory = Path(temporary)
+            environment = {
+                **os.environ, "ECO_DATA_DIR": str(directory / "data"),
+                "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
+            }
+            environment.pop("ECO_PORT", None)
+            command = [
+                sys.executable, "-c",
+                "import sys; from eco import __main__ as cli; cli.DEFAULT_PORT = int(sys.argv.pop(1)); "
+                "raise SystemExit(cli.main(open_browser=True))",
+                str(occupied_port), "--no-browser",
+            ]
+            fixed = subprocess.run(
+                command, cwd=directory, env={**environment, "ECO_PORT": str(occupied_port)},
+                capture_output=True, text=True, timeout=15,
+            )
+            self.assertNotEqual(fixed.returncode, 0, fixed.stdout)
+            self.assertNotIn("ECO: http", fixed.stdout)
+
+            log_path = directory / "desktop.log"
+            with log_path.open("wb") as logs:
+                process = subprocess.Popen(
+                    command, cwd=directory, env=environment, stdout=logs, stderr=subprocess.STDOUT,
+                )
+                try:
+                    deadline = time.monotonic() + 15
+                    while process.poll() is None and time.monotonic() < deadline:
+                        output = log_path.read_text(encoding="utf-8", errors="replace")
+                        ready = next((line for line in output.splitlines() if line.startswith("ECO: http")), "")
+                        if ready:
+                            break
+                        time.sleep(0.05)
+                    else:
+                        self.fail(log_path.read_text(encoding="utf-8", errors="replace"))
+                    address = ready.split()[1]
+                    self.assertNotEqual(address, f"http://127.0.0.1:{occupied_port}/")
+                    self.assertTrue(address.startswith("http://127.0.0.1:"))
+                    status = client.get(address + "api/status", headers={"X-ECO-Request": "1"}).raise_for_status().json()
+                    self.assertEqual(Path(status["data_directory"]), (directory / "data").resolve())
+
+                    occupied.settimeout(3)
+                    with socket.create_connection(("127.0.0.1", occupied_port), timeout=3):
+                        connection, _ = occupied.accept()
+                        connection.close()
+                finally:
+                    stop(process)
+
     def test_background_cli_logs_and_guards_the_data_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

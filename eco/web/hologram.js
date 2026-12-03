@@ -36,13 +36,13 @@ function shell({y, width, height, depth, curve}, bands, slices, light) {
 }
 
 const MODEL = [
-  ...shell(HEAD, 9, 18, 1),
-  ...shell({y:-0.49, width:0.46, height:0.11, depth:0.35, curve:0.72}, 4, 12, 1.15),
-  ...shell({y:-0.73, width:0.65, height:0.21, depth:0.41, curve:0.92}, 5, 14, 0.72),
+  ...shell(HEAD, 12, 22, 1),
+  ...shell({y:-0.48, width:0.41, height:0.048, depth:0.34, curve:0.60}, 3, 18, 1.2),
+  ...shell({y:-0.68, width:0.62, height:0.115, depth:0.40, curve:0.80}, 5, 20, 0.68),
 ];
 
 function projector(width, height, yaw, pitch, lift = 0) {
-  const scale = Math.min(width / 2.8, height / 2.66);
+  const scale = Math.min(width / 2.58, height / 2.68);
   const cy = Math.cos(yaw), sy = Math.sin(yaw);
   const cp = Math.cos(pitch), sp = Math.sin(pitch);
   return ([x, y, z]) => {
@@ -53,7 +53,7 @@ function projector(width, height, yaw, pitch, lift = 0) {
     const perspective = 5 / (5 - depth);
     return [
       width * 0.5 + turnedX * scale * perspective,
-      height * 0.47 - (raisedY * cp - turnedZ * sp) * scale * perspective,
+      height * 0.46 - (raisedY * cp - turnedZ * sp) * scale * perspective,
       depth,
     ];
   };
@@ -108,33 +108,38 @@ function drawAvatar(ctx, width, height, yaw, pitch, phase, time) {
   ctx.lineJoin = "round";
 
   // Draw the projection cone below the mesh so it stays behind the silhouette.
-  const beam = ctx.createLinearGradient(0, height * 0.17, 0, height * 0.88);
+  const beam = ctx.createLinearGradient(0, height * 0.17, 0, height * 0.92);
   beam.addColorStop(0, color(0));
-  beam.addColorStop(1, color(0.12 + rhythm * 0.09));
+  beam.addColorStop(0.65, color(0.10));
+  beam.addColorStop(1, color(0.27 + rhythm * 0.13));
   ctx.fillStyle = beam;
-  path(ctx, [floor([-0.86, -1.04, 0]), floor([-0.57, 0.85, 0]),
-             floor([0.57, 0.85, 0]), floor([0.86, -1.04, 0])]);
+  path(ctx, [floor([-0.62, -1.04, 0]), floor([-0.93, 0.80, 0]),
+             floor([0.93, 0.80, 0]), floor([0.62, -1.04, 0])]);
   ctx.fill();
-  for (const [radius, alpha] of [[0.94, 0.22], [0.77, 0.60], [0.60, 0.30], [0.39, 0.18]]) {
+  for (const [radius, alpha] of [[1.11, 0.19], [0.97, 0.26], [0.81, 0.66], [0.63, 0.37], [0.39, 0.18]]) {
     ctx.strokeStyle = color(alpha);
     path(ctx, loop(radius, -1.04).map(floor));
     ctx.stroke();
   }
-  ctx.strokeStyle = color(0.85);
-  ctx.lineWidth = 1.8;
-  path(ctx, loop(0.83, -1.04, time * (pulse ? 1.2 : 0) + 0.45, 1.6).map(floor), false);
+  ctx.strokeStyle = color(0.92);
+  ctx.lineWidth = 2.2;
+  ctx.shadowBlur = 11;
+  ctx.shadowColor = color(0.78);
+  path(ctx, loop(0.81, -1.04, time * (pulse ? 1.2 : 0) + 0.45, 1.6).map(floor), false);
   ctx.stroke();
+  ctx.shadowBlur = 0;
 
   const faces = MODEL.map(({points, light}) => {
     const shape = points.map(project);
     const depth = shape.reduce((sum, p) => sum + p[2], 0) / shape.length;
-    return {shape, depth, light};
+    const [x, y] = shape[0];
+    const tint = Math.max(0, 0.4 + depth * 0.4 + (0.5 - y / height) * 0.55 + (0.5 - x / width) * 0.38) * light;
+    return {shape, depth, tint};
   }).sort((a, b) => a.depth - b.depth);
-  ctx.lineWidth = 0.6;
-  for (const {shape, depth, light} of faces) {
-    const tint = Math.max(0, 0.48 + depth * 0.56) * light;
-    ctx.fillStyle = `rgba(${12 + Math.round(tint * 28)}, ${29 + Math.round(tint * 58)}, ${45 + Math.round(tint * 65)}, 0.94)`;
-    ctx.strokeStyle = color(0.17 + tint * 0.19);
+  ctx.lineWidth = 0.7;
+  for (const {shape, tint} of faces) {
+    ctx.fillStyle = `rgba(${10 + Math.round(tint * 24)}, ${25 + Math.round(tint * 86)}, ${45 + Math.round(tint * 101)}, 0.95)`;
+    ctx.strokeStyle = color(0.10 + tint * 0.26);
     path(ctx, shape);
     ctx.fill();
     ctx.stroke();
@@ -142,15 +147,19 @@ function drawAvatar(ctx, width, height, yaw, pitch, phase, time) {
 
   const front = Math.cos(yaw);
   if (front > 0.27) {
-    ctx.fillStyle = "rgba(5, 21, 32, 0.96)";
-    ctx.strokeStyle = color(0.72);
-    ctx.lineWidth = 1.15;
+    const visor = ctx.createLinearGradient(0, height * 0.25, 0, height * 0.62);
+    visor.addColorStop(0, "#1d5466");
+    visor.addColorStop(0.45, "#081824");
+    visor.addColorStop(1, "#0b2936");
+    ctx.fillStyle = visor;
+    ctx.strokeStyle = color(0.77);
+    ctx.lineWidth = 1.5;
     path(ctx, VISOR.map(project));
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = color(0.96);
     ctx.shadowColor = color(0.71);
-    ctx.shadowBlur = 6;
+    ctx.shadowBlur = 12;
     for (const side of [-1, 1]) {
       const eyeHeight = phase === "paused" ? 0.047 : 0.093 + rhythm * 0.023;
       path(ctx, roundedPlate(side * 0.22, 0.43, 0.135, eyeHeight, eyeHeight / 2)
@@ -161,7 +170,7 @@ function drawAvatar(ctx, width, height, yaw, pitch, phase, time) {
     ctx.fill();
     ctx.shadowBlur = 0;
     ctx.strokeStyle = color(0.85);
-    ctx.lineWidth = 1.7;
+    ctx.lineWidth = 2;
     ctx.lineCap = "round";
     if (phase === "speaking") {
       for (let index = -2; index <= 2; index += 1) {

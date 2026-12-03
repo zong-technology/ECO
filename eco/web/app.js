@@ -23,8 +23,12 @@ const dictation = createDictation($("#dictation-controls"), $("#toggle-dictation
 const voice = createVoiceConversation($("#voice-controls"), $("#toggle-voice"), {
   reading,
   beforeOpen: () => { dictation.close(); reading.stop(); },
+  onClose: scrollBottom,
+  configureModel: () => openProvider(selectedModel()),
   submit: (text, controller) => send({text, voice_turn:true}, controller),
 });
+const avatarPreview = $("#preview-avatar");
+avatarPreview.onclick = () => voice.open(avatarPreview);
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -127,8 +131,11 @@ const taskPermissionPath = "tools/task-proposals/permission";
 const taskPermissionUpdates = window.BroadcastChannel ? new BroadcastChannel("eco-task-permissions") : null;
 let taskPermissionVersion = 0;
 proposeTask.checked = false;
+function selectedModel() {
+  return state.providers.find((item) => item.id === select.value);
+}
 function composerState() {
-  const provider = state.providers.find((item) => item.id === select.value);
+  const provider = selectedModel();
   const ready = Boolean(provider?.authorized);
   const busy = Boolean(state.turn || state.finalizingTurn || state.switchingConversation);
   proposeTask.disabled = busy || !ready || !state.taskPermission?.enabled || Boolean(state.savingTaskPermission);
@@ -137,6 +144,7 @@ function composerState() {
   $("#stop").disabled = Boolean(state.turn?.signal.aborted);
   select.disabled = busy || !state.providers.length;
   $("#new-chat").disabled = busy;
+  avatarPreview.disabled = busy;
   $("#connect-prompt").hidden = ready;
   $("#connect-prompt button").textContent = provider ? "授权模型请求" : "配置聊天模型";
   $("#suggestions").hidden = !ready;
@@ -255,17 +263,24 @@ function openProvider(provider = null) {
   $("#provider-dialog").showModal();
 }
 $("#add-provider").onclick = () => openProvider();
+$("#connect-prompt button").onclick = () => openProvider(selectedModel());
 providerForm.elements.base_url.oninput = () => { providerForm.elements.authorized.checked = false; };
 providerForm.onsubmit = async (event) => {
   event.preventDefault();
   const data = readForm(providerForm);
   data.api_key ||= null;
   const id = state.editProvider;
-  try { await api(id ? "providers/" + id : "providers", id ? "PUT" : "POST", data); }
+  try {
+    const saved = await api(id ? "providers/" + id : "providers", id ? "PUT" : "POST", data);
+    if (state.view === "chat") state.model = saved.id;
+  }
   catch (error) { showFormError(providerForm, error.message); return; }
   $("#provider-dialog").close();
   providerForm.reset();
-  await run(async () => { await loadModels(true); notice("模型配置已保存。"); });
+  await run(async () => {
+    await loadModels(state.view === "models");
+    notice("模型配置已保存。");
+  });
 };
 
 async function loadModels(renderPage = false) {

@@ -48,7 +48,10 @@
           <span class="welcome-mark" aria-hidden="true">✦</span>
           <h2>今天想聊点什么？</h2>
           <p>在这里记录想法、整理计划，或聊聊日常。</p>
-          <div id="connect-prompt"><button data-view="models" class="primary">配置聊天模型</button></div>
+          <div class="welcome-actions">
+            <div id="connect-prompt"><button type="button" class="primary">配置聊天模型</button></div>
+            <button type="button" id="preview-avatar" class="quiet" aria-controls="voice-controls">预览全息形象</button>
+          </div>
           <div class="suggestions" id="suggestions" hidden>
             <button data-prompt="帮我整理今天的计划。">整理今天的计划<span>↗</span></button>
             <button data-prompt="我想聊聊今天过得怎么样。">聊聊今天<span>↗</span></button>
@@ -77,32 +80,6 @@
             <p role="status"></p>
             <button class="quiet" type="button" hidden></button>
           </div>
-          <section id="voice-controls" aria-label="本机连续语音" aria-describedby="voice-disclosure" data-voice-phase="idle" hidden>
-            <figure class="voice-hologram" data-hologram-renderer="static">
-              <div class="hologram-view" data-hologram-view role="group" tabindex="0" aria-label="ECO 全息形象，使用方向键旋转，按 Home 键重置">
-                <canvas data-hologram aria-hidden="true"></canvas>
-                <span class="hologram-fallback" data-hologram-fallback aria-hidden="true">✦</span>
-              </div>
-              <figcaption class="hologram-hint">拖动旋转 · 方向键调整</figcaption>
-            </figure>
-            <div class="voice-settings">
-              <div class="voice-head">
-                <h3>本机连续语音</h3>
-                <label>语言
-                  <select aria-label="连续语音语言">
-                    <option value="zh-CN">普通话</option>
-                    <option value="en-US">英语</option>
-                  </select>
-                </label>
-              </div>
-              <p id="voice-disclosure">音频留在本机。开始后，识别出的文字会自动发给 <strong data-voice-provider>当前已授权模型</strong>。</p>
-              <p role="status"></p>
-              <div class="voice-actions">
-                <button class="primary" type="button" data-voice-action hidden></button>
-                <button class="quiet" type="button" data-voice-end>结束语音</button>
-              </div>
-            </div>
-          </section>
           <div class="proposal-option">
             <label class="check"><input id="chat-propose-task" type="checkbox" autocomplete="off" disabled>允许本条消息提议待办</label>
             <button class="quiet" id="chat-tool-permission" type="button" data-view="system">管理工具权限</button>
@@ -116,6 +93,33 @@
           </div>
         </form>
       </div>
+      <section id="voice-controls" aria-labelledby="voice-title" data-voice-phase="idle" tabindex="-1" hidden>
+        <header class="voice-head">
+          <h2 id="voice-title">本机连续语音</h2>
+          <button class="quiet" type="button" data-voice-end>返回文字对话</button>
+        </header>
+        <figure class="voice-hologram" data-hologram-renderer="static">
+          <div class="hologram-view" data-hologram-view role="group" tabindex="0" aria-label="ECO 全息形象，使用方向键旋转，按 Home 键重置">
+            <canvas data-hologram aria-hidden="true"></canvas>
+            <span class="hologram-fallback" data-hologram-fallback aria-hidden="true">✦</span>
+          </div>
+          <figcaption class="hologram-hint">拖动旋转 · 方向键调整</figcaption>
+        </figure>
+        <div class="voice-settings">
+          <p role="status"></p>
+          <div class="voice-actions">
+            <button class="primary" type="button" data-voice-action hidden></button>
+            <button class="primary" type="button" id="voice-model-setup" hidden>配置聊天模型</button>
+            <label class="voice-language">语言
+              <select aria-label="连续语音语言">
+                <option value="zh-CN">普通话</option>
+                <option value="en-US">英语</option>
+              </select>
+            </label>
+          </div>
+          <p id="voice-disclosure" hidden>音频留在本机。开始后，识别出的文字会自动发给 <strong data-voice-provider>当前已授权模型</strong>。</p>
+        </div>
+      </section>
     </section>
 
     <section id="view-tasks" class="page" hidden aria-label="待办事项">
@@ -226,12 +230,16 @@
     </form>
   </dialog>
 
-  <dialog id="provider-dialog">
+  <dialog id="provider-dialog" aria-labelledby="provider-dialog-title">
     <form id="provider-form" class="form-grid">
-      <h2 class="wide">模型配置</h2>
+      <h2 class="wide" id="provider-dialog-title">模型配置</h2>
       <label>供应商名称<input name="name" required maxlength="80" placeholder="例如，本地推理"></label>
       <label>模型名称<input name="model" required maxlength="160"></label>
-      <label class="wide">API 基础地址<input name="base_url" type="url" required maxlength="400" placeholder="https://provider.example/v1"></label>
+      <div class="wide form-field">
+        <label for="provider-api-address">API 地址</label>
+        <input id="provider-api-address" name="base_url" type="url" required maxlength="400" placeholder="https://provider.example/v1" aria-describedby="provider-address-hint">
+        <small id="provider-address-hint">可填写基础地址，或完整的聊天接口地址。</small>
+      </div>
       <label class="wide">API 密钥<input name="api_key" type="password" maxlength="4096" autocomplete="new-password"><small id="key-hint">密钥保存在本机，可兼容不需要密钥的服务。</small></label>
       <label class="check wide"><input name="clear_key" type="checkbox"> 清除已保存密钥</label>
       <label>超时（秒）<input name="timeout" type="number" required min="2" max="180" value="60"></label>
