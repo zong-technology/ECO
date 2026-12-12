@@ -36,10 +36,31 @@ jobs:
       - run: python -m pip install -r requirements.txt playwright==1.62.0
       - run: python -m playwright install --with-deps chromium
       - run: python -m tests.browser_smoke
+      - run: python -m tests.display_smoke
+      - uses: actions/upload-artifact@v7
+        with:
+          name: eco-eyes-preview
+          path: artifacts/eco-eyes.html
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: eco-alpha-browser
           path: artifacts/*.png
+  display-firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - name: Cross-compile the serial display bench (no upload)
+        env:
+          INDEX: https://arduino.esp8266.com/stable/package_esp8266com_index.json
+        run: |
+          curl --fail --location --retry 3 -o cli.tar.gz https://github.com/arduino/arduino-cli/releases/download/v1.3.1/arduino-cli_1.3.1_Linux_64bit.tar.gz
+          echo '376428d7d45be640c00812a71612e1742edc2f5f9ee3742a2d6da7870e079588  cli.tar.gz' | sha256sum --check
+          tar -xzf cli.tar.gz arduino-cli
+          ./arduino-cli core update-index --additional-urls "$INDEX"
+          ./arduino-cli core install esp8266:esp8266@3.1.2 --additional-urls "$INDEX"
+          ./arduino-cli compile --fqbn esp8266:esp8266:nodemcuv2 -j 2 firmware/eco_eyes
   windows-installer:
     runs-on: windows-latest
     timeout-minutes: 20

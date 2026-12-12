@@ -121,6 +121,11 @@ def create_app(directory=None, transport=None, reminder_interval=30):
             "audit": store.rows("SELECT event, created_at FROM audit ORDER BY id DESC LIMIT 20"),
         }
 
+    @app.get("/api/device/v1/display")
+    async def device_display():
+        # The local simulator needs neither the audit trail nor conversation identifiers.
+        return {"version": 1, "state": "thinking" if core.active else "idle"}
+
     @app.get("/api/providers")
     async def providers():
         return {"items": store.providers(), "default_id": store.setting("default_provider")}

@@ -8,6 +8,12 @@ __pycache__/
 .eco/
 data/
 artifacts/
+/firmware/**/build/
+/firmware/**/.pio/
+/firmware/**/*.bin
+/firmware/**/*.elf
+/firmware/**/*.map
+/firmware/**/secrets.h
 /build/
 /dist/
 *.db

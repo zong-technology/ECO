@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>ECO · 电子眼实验台</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;color:#eff9f6;background:radial-gradient(ellipse at 47% 10%,#163536,transparent 62%),#091416;font-family:system-ui,sans-serif}
+main{max-width:900px;margin:auto;padding:clamp(20px,5vw,64px) 20px}
+header,footer,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{letter-spacing:.14em;font:bold 22px monospace;color:#87f6da}
+small,footer{color:#a2babb;font:13px system-ui,sans-serif;letter-spacing:normal}
+h1{font-size:clamp(22px,4vw,32px);margin:0}
+section{margin:30px 0;border-radius:32px;border:1px solid #365254;background:#071416;overflow:hidden}
+.bar{padding:0 24px 20px;flex-wrap:wrap}
+svg{display:block;margin:0 auto;width:min(93%,540px);filter:drop-shadow(0 0 5px var(--glow))}
+#code{font:14px monospace;color:#a2babb}
+nav{display:grid;grid-template-columns:repeat(7,1fr);gap:8px}
+button{font:inherit;font-size:14px;color:#d8e7e7;border:1px solid #335053;background:#15282c;border-radius:14px;padding:12px 3px;cursor:pointer}
+button:hover{border-color:#89d0c2}
+[aria-pressed=true]{background:#9af5dc;color:#092320;font-weight:bold}
+footer{border-top:1px solid #274143;margin-top:24px;padding-top:18px;flex-wrap:wrap}
+@media(max-width:740px){nav{grid-template-columns:repeat(4,1fr)}}
+@media(max-width:440px){nav{grid-template-columns:repeat(3,1fr)}button{font-size:13px}.bar{padding:0 16px 16px}section{margin:20px 0}}
+</style>
+<main>
+<header>ECO <small>电子眼实验台 · 离线模拟</small></header>
+<section>
+<svg viewBox="0 0 128 64" role="img" aria-label="模拟双眼"><path/><path/></svg>
+<div class="bar"><h1 aria-live="polite"></h1><span id="code"></span><button id="pause"></button></div>
+</section>
+<nav aria-label="选择表情"></nav>
+<footer><span>14 种显示状态 · 固件算法采样</span><span>不连接设备，不采集声音或图像</span></footer>
+</main>
+<script>
+const samples = /*FRAMES*/;
+const palette = {offline:"#8da0ac",fault:"#ff857c",low_battery:"#ffc669",vision:"#95bdff",
+  thinking:"#b5acff",happy:"#fdd489",mic_muted:"#ffae91",camera_off:"#ffae91"};
+const pause = document.querySelector("#pause");
+let key = "idle", step = 0, running = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+function draw(){
+  const [dx,dy,left,right] = samples[key][1][step];
+  const color = palette[key] || "#83ffe1";
+  document.querySelector("svg").style.setProperty("--glow", color+"59");
+  document.querySelectorAll("path").forEach((eye,i)=>{
+    const x = (i ? 87 : 41) + dx, y = 32 + dy, h = i ? right : left;
+    eye.setAttribute("transform","translate("+x+" "+y+")");
+    eye.setAttribute("stroke",color);
+    eye.setAttribute("fill","none");
+    eye.setAttribute("stroke-linecap","round");
+    const width = Math.min(16,h);
+    eye.setAttribute("stroke-width",key === "happy" || key === "fault" ? 5 : width);
+    const a = (16-width)/2, b = (h-width)/2;
+    eye.setAttribute("d",key === "happy" ? "M-10 4 Q0 -16 10 4" :
+      key === "fault" ? "M-7 -7 L7 7 M-7 7 L7 -7" :
+      "M"+(-a)+" "+(-b)+" L"+a+" "+b);
+  });
+  pause.textContent = running ? "暂停动画" : "播放动画";
+}
+function select(state){
+  key = state;
+  step = 0;
+  document.querySelector("h1").textContent = samples[key][0];
+  document.querySelector("#code").textContent = key;
+  document.querySelectorAll("nav button").forEach(b=>b.setAttribute("aria-pressed",b.value===key));
+  draw();
+}
+for(const [state,[label]] of Object.entries(samples)){
+  const b = document.createElement("button");
+  b.value = state;
+  b.textContent = label;
+  b.onclick = ()=>select(state);
+  document.querySelector("nav").append(b);
+}
+pause.onclick = ()=>{ running = !running; draw(); };
+select(key);
+setInterval(()=>{ if(running){step=(step+1)%samples[key][1].length; draw();} },100);
+</script>
+</html>
