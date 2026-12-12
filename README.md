@@ -2,6 +2,14 @@
 
 ECO 是独立运行的个人 AI 智能管家。V0.1.0 Alpha 提供文本对话、长期记忆、个性设置和本地数据管理。ECO 自己保存会话、记忆和个性，配置的外部模型提供推理。
 
+## 实体化机器人 V1.0 · 早期实验
+
+从 [进度和问题清单](docs/embodiment/PROJECT_STATUS.md) 查看 [设备架构图](docs/embodiment/DEVICE_ARCHITECTURE.md)、[物料清单](docs/embodiment/HARDWARE_BOM.md)、[GPIO 矩阵](docs/embodiment/GPIO_MATRIX.md) 和 [第一阶段任务](docs/embodiment/DEVELOPMENT_ROADMAP.md)。硬件尚未接入，不需要先采购或刷机。
+
+**试用电子眼**　[下载离线预览 ZIP](https://github.com/zong-technology/ECO/actions/runs/48970068193/artifacts/16614674670)（需登录 GitHub），解压后用浏览器打开 `eco-eyes.html`，可选择 14 种模拟状态。[手机宽度截图](docs/embodiment/eyes-preview.png) · [验证报告](docs/embodiment/TEST_REPORT.md)
+
+产物过期可从本分支最近一次成功的 [ECO checks](https://github.com/zong-technology/ECO/actions/workflows/ci.yml?query=branch%3Afeat%2Feco-embodiment-v1) 下载 `eco-eyes-preview`。源码环境另需 g++，用 `python -m firmware.simulator --preview` 生成离线页面。运行 `python -m firmware.simulator --live 8000` 可在终端观察本机 ECO 的忙闲和离线状态，端口按实际启动地址修改。[复现与交叉编译](firmware/README.md)
+
 ## Windows 安装版
 
 1. 下载 `ECO-0.1.0-alpha.2-windows-x64-setup.exe`。这是 Windows x64 测试版，随包附带 Python 运行环境。[GitHub Releases](https://github.com/zong-technology/ECO/releases/tag/v0.1.0-alpha.2)

@@ -1,6 +1,12 @@
 # 当前开发状态
 
-ECO V0.1.0 Alpha 已具备本机文本对话、持久化会话、长期记忆、个性设置和本地待办。Windows x64 测试版 `0.1.0-alpha.2` 已于 2026-12-03 发布，版本标签指向 `019f7eb`。此次开发分支为 `feat/eco-alpha`，基于公开仓库 `main` 的 `6a6585b`。三套开发规范仍适用。[GitHub Release](https://github.com/zong-technology/ECO/releases/tag/v0.1.0-alpha.2)
+ECO V0.1.0 Alpha 已具备本机文本对话、持久化会话、长期记忆、个性设置和本地待办。Windows x64 测试版 `0.1.0-alpha.2` 已于 2026-12-03 发布，版本标签指向 `019f7eb`。软件开发分支为 `feat/eco-alpha`，基于公开仓库 `main` 的 `6a6585b`。[GitHub Release](https://github.com/zong-technology/ECO/releases/tag/v0.1.0-alpha.2)
+
+## 2026-12-12 · 实体化 Phase 0 与 Phase 1 仿真
+
+从 `feat/eco-alpha` 的 `cb81857` 建立 `feat/eco-embodiment-v1`。原三套规范继续适用，新增[实体化总纲](embodiment/PROJECT_SPEC.md)。`fe94f16` 实现本机只读状态桥、电子眼模拟及 ESP8266 串口编译目标。42 项本地回归、两组浏览器及环回联调、通用交叉编译与 GitHub 五个 CI 任务通过。模型上游和设备为模拟，真实硬件测试 0 项。已发布 Alpha.2 保持原样。
+
+后续先识别已有 ESP8266 与 TFT，并核对目标 S3 CAM 同版原理图。未知引脚不分配，暂不采购装机电池。[实际进度、风险与资料入口](embodiment/PROJECT_STATUS.md) · [测试记录](embodiment/TEST_REPORT.md)
 
 ## 已实现
 
